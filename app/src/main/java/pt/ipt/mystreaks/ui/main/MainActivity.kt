@@ -10,6 +10,7 @@ import androidx.viewpager2.widget.ViewPager2
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import com.google.android.material.tabs.TabLayoutMediator
 import pt.ipt.mystreaks.R
 import pt.ipt.mystreaks.databinding.ActivityMainBinding
 import pt.ipt.mystreaks.services.DiaryAlarmReceiver
@@ -19,8 +20,9 @@ import pt.ipt.mystreaks.ui.lists.ListsFragment
 import pt.ipt.mystreaks.ui.settings.SettingsFragment
 import pt.ipt.mystreaks.ui.streak.StreaksFragment
 import pt.ipt.mystreaks.ui.tasks.TasksFragment
+import pt.ipt.mystreaks.ui.week.WeekFragment
 import pt.ipt.mystreaks.utils.AppPreferences
-import pt.ipt.mystreaks.utils.TooltipHelper
+import pt.ipt.mystreaks.utils.setInfoTooltip
 import java.util.concurrent.TimeUnit
 
 class MainActivity : AppCompatActivity() {
@@ -59,52 +61,44 @@ class MainActivity : AppCompatActivity() {
         // Agendar lembrete diário do Diário
         DiaryAlarmReceiver.scheduleDailyReminder(this)
 
-        // Configurar ViewPager2 para swipe horizontal entre tabs
+        // Configurar ViewPager2 para swipe horizontal entre os 6 separadores
         binding.viewPager.adapter = MainPagerAdapter(this)
         binding.viewPager.offscreenPageLimit = 1
 
-        binding.viewPager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
-            override fun onPageSelected(position: Int) {
-                val itemId = when (position) {
-                    TAB_STREAKS -> R.id.nav_streaks
-                    TAB_TASKS -> R.id.nav_tasks
-                    TAB_DIARY -> R.id.nav_diary
-                    TAB_LISTS -> R.id.nav_lists
-                    TAB_SETTINGS -> R.id.nav_settings
-                    else -> R.id.nav_streaks
+        TabLayoutMediator(binding.bottomTabLayout, binding.viewPager) { tab, position ->
+            when (position) {
+                TAB_STREAKS -> {
+                    tab.setText(R.string.nav_streaks)
+                    tab.setIcon(android.R.drawable.ic_menu_my_calendar)
+                    tab.view.setInfoTooltip(R.string.tooltip_nav_streaks)
                 }
-                if (binding.bottomNavigation.selectedItemId != itemId) {
-                    binding.bottomNavigation.selectedItemId = itemId
+                TAB_TASKS -> {
+                    tab.setText(R.string.nav_tasks)
+                    tab.setIcon(android.R.drawable.ic_menu_agenda)
+                    tab.view.setInfoTooltip(R.string.tooltip_nav_tasks)
+                }
+                TAB_WEEK -> {
+                    tab.setText(R.string.nav_week)
+                    tab.setIcon(R.drawable.ic_week)
+                    tab.view.setInfoTooltip(R.string.nav_week)
+                }
+                TAB_DIARY -> {
+                    tab.setText(R.string.nav_diary)
+                    tab.setIcon(R.drawable.ic_diary)
+                    tab.view.setInfoTooltip(R.string.tooltip_nav_diary)
+                }
+                TAB_LISTS -> {
+                    tab.setText(R.string.nav_lists)
+                    tab.setIcon(android.R.drawable.ic_menu_sort_by_size)
+                    tab.view.setInfoTooltip(R.string.tooltip_nav_lists)
+                }
+                TAB_SETTINGS -> {
+                    tab.setText(R.string.nav_settings)
+                    tab.setIcon(android.R.drawable.ic_menu_manage)
+                    tab.view.setInfoTooltip(R.string.tooltip_nav_settings)
                 }
             }
-        })
-
-        binding.bottomNavigation.setOnItemSelectedListener { item ->
-            val targetPos = when (item.itemId) {
-                R.id.nav_streaks -> TAB_STREAKS
-                R.id.nav_tasks -> TAB_TASKS
-                R.id.nav_diary -> TAB_DIARY
-                R.id.nav_lists -> TAB_LISTS
-                R.id.nav_settings -> TAB_SETTINGS
-                else -> TAB_STREAKS
-            }
-            if (binding.viewPager.currentItem != targetPos) {
-                binding.viewPager.setCurrentItem(targetPos, true)
-            }
-            true
-        }
-
-        // Tooltips informativos nos botões da barra de navegação
-        TooltipHelper.attachBottomNavTooltips(
-            binding.bottomNavigation,
-            mapOf(
-                R.id.nav_streaks to R.string.tooltip_nav_streaks,
-                R.id.nav_tasks to R.string.tooltip_nav_tasks,
-                R.id.nav_diary to R.string.tooltip_nav_diary,
-                R.id.nav_lists to R.string.tooltip_nav_lists,
-                R.id.nav_settings to R.string.tooltip_nav_settings
-            )
-        )
+        }.attach()
 
         handleOpenTabIntent(intent)
     }
@@ -148,12 +142,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private class MainPagerAdapter(activity: FragmentActivity) : FragmentStateAdapter(activity) {
-        override fun getItemCount(): Int = 5
+        override fun getItemCount(): Int = 6
 
         override fun createFragment(position: Int): Fragment {
             return when (position) {
                 TAB_STREAKS -> StreaksFragment()
                 TAB_TASKS -> TasksFragment()
+                TAB_WEEK -> WeekFragment()
                 TAB_DIARY -> DiaryFragment()
                 TAB_LISTS -> ListsFragment()
                 TAB_SETTINGS -> SettingsFragment()
@@ -170,8 +165,9 @@ class MainActivity : AppCompatActivity() {
         const val ACTION_NEW_LIST = "ACTION_NEW_LIST"
         const val TAB_STREAKS = 0
         const val TAB_TASKS = 1
-        const val TAB_DIARY = 2
-        const val TAB_LISTS = 3
-        const val TAB_SETTINGS = 4
+        const val TAB_WEEK = 2
+        const val TAB_DIARY = 3
+        const val TAB_LISTS = 4
+        const val TAB_SETTINGS = 5
     }
 }

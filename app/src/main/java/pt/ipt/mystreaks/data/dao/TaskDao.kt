@@ -14,6 +14,9 @@ interface TaskDao {
     @Insert(onConflict = OnConflictStrategy.Companion.IGNORE)
     suspend fun insert(task: Task): Long
 
+    @Insert(onConflict = OnConflictStrategy.Companion.IGNORE)
+    suspend fun insertAll(tasks: List<Task>): List<Long>
+
     @Update
     suspend fun update(task: Task)
 

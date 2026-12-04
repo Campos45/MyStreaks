@@ -27,6 +27,8 @@ data class Task(
 
     var notes: String? = null,
     var dueDate: Long? = null,
+    var endDate: Long? = null,
+    var reminderMinutesBefore: Int? = 15,
 
     var isArchived: Boolean = false,
     var completionNote: String? = null

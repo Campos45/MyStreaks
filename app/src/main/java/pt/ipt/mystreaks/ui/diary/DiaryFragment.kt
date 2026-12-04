@@ -291,11 +291,14 @@ class DiaryFragment : Fragment(R.layout.fragment_diary) {
 
         dialogBinding.btnDatePicker.setOnClickListener {
             val currentZdt = Instant.ofEpochMilli(selectedDueDate).atZone(ZoneId.systemDefault()).toLocalDateTime()
-            TimePickerDialog(requireContext(), { _, hourOfDay, minute ->
-                val zdt = selectedDate.atTime(hourOfDay, minute).atZone(ZoneId.systemDefault())
-                selectedDueDate = zdt.toInstant().toEpochMilli()
-                dialogBinding.btnDatePicker.text = getString(R.string.task_due, zdt.toLocalDateTime().format(formatter))
-            }, currentZdt.hour, currentZdt.minute, true).show()
+            android.app.DatePickerDialog(requireContext(), { _, year, month, dayOfMonth ->
+                val pickedDate = LocalDate.of(year, month + 1, dayOfMonth)
+                TimePickerDialog(requireContext(), { _, hourOfDay, minute ->
+                    val zdt = pickedDate.atTime(hourOfDay, minute).atZone(ZoneId.systemDefault())
+                    selectedDueDate = zdt.toInstant().toEpochMilli()
+                    dialogBinding.btnDatePicker.text = getString(R.string.task_due, zdt.toLocalDateTime().format(formatter))
+                }, currentZdt.hour, currentZdt.minute, true).show()
+            }, currentZdt.year, currentZdt.monthValue - 1, currentZdt.dayOfMonth).show()
         }
 
         fun addSubtaskField(text: String = "") {

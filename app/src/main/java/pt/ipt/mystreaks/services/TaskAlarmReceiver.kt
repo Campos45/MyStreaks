@@ -57,10 +57,12 @@ class TaskAlarmReceiver : BroadcastReceiver() {
 
         // 2. AÇÃO NORMAL DE NOTIFICAR (Síncrono, não precisa de goAsync)
         val taskName = intent.getStringExtra("TASK_NAME") ?: "Tens uma tarefa pendente!"
-        showNotification(context, taskName)
+        val isWeekReminder = intent.getBooleanExtra("IS_WEEK_REMINDER", false)
+        val minutesBefore = intent.getIntExtra("MINUTES_BEFORE", 15)
+        showNotification(context, taskName, isWeekReminder, minutesBefore)
     }
 
-    private fun showNotification(context: Context, taskName: String) {
+    private fun showNotification(context: Context, taskName: String, isWeekReminder: Boolean = false, minutesBefore: Int = 15) {
         val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channelId = "tasks_channel"
 
@@ -69,18 +71,36 @@ class TaskAlarmReceiver : BroadcastReceiver() {
             notificationManager.createNotificationChannel(channel)
         }
 
+        val targetTab = if (isWeekReminder) {
+            pt.ipt.mystreaks.ui.main.MainActivity.TAB_WEEK
+        } else {
+            pt.ipt.mystreaks.ui.main.MainActivity.TAB_TASKS
+        }
+
         val mainIntent = Intent(context, pt.ipt.mystreaks.ui.main.MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra(pt.ipt.mystreaks.ui.main.MainActivity.EXTRA_OPEN_TAB, pt.ipt.mystreaks.ui.main.MainActivity.TAB_TASKS)
+            putExtra(pt.ipt.mystreaks.ui.main.MainActivity.EXTRA_OPEN_TAB, targetTab)
         }
         val pendingIntent = PendingIntent.getActivity(
             context, taskName.hashCode(), mainIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val title = if (isWeekReminder) {
+            "⏰ $taskName"
+        } else {
+            "Prazo a Terminar! ⏳"
+        }
+        val text = if (isWeekReminder) {
+            if (minutesBefore > 0) "O evento '$taskName' vai começar em $minutesBefore minutos!"
+            else "O evento '$taskName' está a começar agora!"
+        } else {
+            taskName
+        }
+
         val notification = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("Prazo a Terminar! ⏳")
-            .setContentText(taskName)
+            .setContentTitle(title)
+            .setContentText(text)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)

@@ -5,6 +5,7 @@
     <!-- Bottom Navigation -->
     <string name="nav_streaks">Serie</string>
     <string name="nav_tasks">Attività</string>
+    <string name="nav_week">Settimana</string>
     <string name="nav_diary">Diario</string>
     <string name="nav_lists">Liste</string>
     <string name="nav_settings">Impostazioni</string>

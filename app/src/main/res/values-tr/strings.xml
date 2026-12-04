@@ -5,6 +5,7 @@
     <!-- Bottom Navigation -->
     <string name="nav_streaks">Seriler</string>
     <string name="nav_tasks">Görevler</string>
+    <string name="nav_week">Hafta</string>
     <string name="nav_diary">Günlük</string>
     <string name="nav_lists">Listeler</string>
     <string name="nav_settings">Ayarlar</string>

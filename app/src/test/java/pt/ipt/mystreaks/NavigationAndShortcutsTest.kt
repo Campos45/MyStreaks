@@ -16,9 +16,10 @@ class NavigationAndShortcutsTest {
     fun navigationTabIndices_matchBottomNavOrder() {
         assertEquals(0, MainActivity.TAB_STREAKS)
         assertEquals(1, MainActivity.TAB_TASKS)
-        assertEquals(2, MainActivity.TAB_DIARY)
-        assertEquals(3, MainActivity.TAB_LISTS)
-        assertEquals(4, MainActivity.TAB_SETTINGS)
+        assertEquals(2, MainActivity.TAB_WEEK)
+        assertEquals(3, MainActivity.TAB_DIARY)
+        assertEquals(4, MainActivity.TAB_LISTS)
+        assertEquals(5, MainActivity.TAB_SETTINGS)
     }
 
     @Test

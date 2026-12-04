@@ -14,6 +14,7 @@ class TaskRepository(private val taskDao: TaskDao) {
     }
 
     suspend fun insert(task: Task): Long { return taskDao.insert(task) }
+    suspend fun insertAll(tasks: List<Task>): List<Long> { return taskDao.insertAll(tasks) }
     suspend fun update(task: Task) { taskDao.update(task) }
     suspend fun delete(task: Task) { taskDao.delete(task) }
 }
