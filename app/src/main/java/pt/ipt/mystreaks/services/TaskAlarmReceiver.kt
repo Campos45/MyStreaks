@@ -30,21 +30,34 @@ class TaskAlarmReceiver : BroadcastReceiver() {
 
                     for (task in tasks) {
                         val dueDateLocal = task.dueDate
-                        if (!task.isCompleted && !task.isArchived && dueDateLocal != null && dueDateLocal > System.currentTimeMillis()) {
-                            val alarmIntent = Intent(context, TaskAlarmReceiver::class.java).apply {
-                                putExtra("TASK_NAME", task.name)
-                            }
-                            val pendingIntent = PendingIntent.getBroadcast(
-                                context, task.id, alarmIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                            )
-                            try {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                                    alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, dueDateLocal, pendingIntent)
-                                } else {
-                                    alarmManager.setExact(AlarmManager.RTC_WAKEUP, dueDateLocal, pendingIntent)
+                        val now = System.currentTimeMillis()
+                        if (!task.isCompleted && !task.isArchived && dueDateLocal != null) {
+                            if (dueDateLocal > now) {
+                                val alarmIntent = Intent(context, TaskAlarmReceiver::class.java).apply {
+                                    putExtra("TASK_NAME", task.name)
+                                    putExtra("TASK_ID", task.id)
                                 }
-                            } catch (e: SecurityException) {
-                                alarmManager.set(AlarmManager.RTC_WAKEUP, dueDateLocal, pendingIntent)
+                                val pendingIntent = PendingIntent.getBroadcast(
+                                    context, task.id, alarmIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                                )
+                                scheduleExact(alarmManager, dueDateLocal, pendingIntent)
+                            }
+
+                            val minsBefore = task.reminderMinutesBefore
+                            if (minsBefore != null) {
+                                val triggerAt = dueDateLocal - minsBefore * 60_000L
+                                if (triggerAt > now) {
+                                    val weekIntent = Intent(context, TaskAlarmReceiver::class.java).apply {
+                                        putExtra("TASK_NAME", task.name)
+                                        putExtra("TASK_ID", task.id + 50_000)
+                                        putExtra("IS_WEEK_REMINDER", true)
+                                        putExtra("MINUTES_BEFORE", minsBefore)
+                                    }
+                                    val weekPending = PendingIntent.getBroadcast(
+                                        context, task.id + 50_000, weekIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                                    )
+                                    scheduleExact(alarmManager, triggerAt, weekPending)
+                                }
                             }
                         }
                     }
@@ -57,12 +70,25 @@ class TaskAlarmReceiver : BroadcastReceiver() {
 
         // 2. AÇÃO NORMAL DE NOTIFICAR (Síncrono, não precisa de goAsync)
         val taskName = intent.getStringExtra("TASK_NAME") ?: "Tens uma tarefa pendente!"
+        val taskId = intent.getIntExtra("TASK_ID", taskName.hashCode())
         val isWeekReminder = intent.getBooleanExtra("IS_WEEK_REMINDER", false)
         val minutesBefore = intent.getIntExtra("MINUTES_BEFORE", 15)
-        showNotification(context, taskName, isWeekReminder, minutesBefore)
+        showNotification(context, taskName, taskId, isWeekReminder, minutesBefore)
     }
 
-    private fun showNotification(context: Context, taskName: String, isWeekReminder: Boolean = false, minutesBefore: Int = 15) {
+    private fun scheduleExact(alarmManager: AlarmManager, triggerAt: Long, pendingIntent: PendingIntent) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
+            } else {
+                alarmManager.setExact(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
+            }
+        } catch (e: SecurityException) {
+            alarmManager.set(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
+        }
+    }
+
+    private fun showNotification(context: Context, taskName: String, taskId: Int, isWeekReminder: Boolean = false, minutesBefore: Int = 15) {
         val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channelId = "tasks_channel"
 
@@ -82,7 +108,7 @@ class TaskAlarmReceiver : BroadcastReceiver() {
             putExtra(pt.ipt.mystreaks.ui.main.MainActivity.EXTRA_OPEN_TAB, targetTab)
         }
         val pendingIntent = PendingIntent.getActivity(
-            context, taskName.hashCode(), mainIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            context, taskId, mainIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         val title = if (isWeekReminder) {
@@ -106,6 +132,6 @@ class TaskAlarmReceiver : BroadcastReceiver() {
             .setAutoCancel(true)
             .build()
 
-        notificationManager.notify(taskName.hashCode(), notification)
+        notificationManager.notify(taskId, notification)
     }
 }

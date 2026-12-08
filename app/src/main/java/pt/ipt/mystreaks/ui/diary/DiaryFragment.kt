@@ -104,24 +104,29 @@ class DiaryFragment : Fragment(R.layout.fragment_diary) {
                 } else if (updatedTask.dueDate != null) {
                     scheduleTaskAlarm(updatedTask.id, updatedTask.name, updatedTask.dueDate)
                 }
+                pt.ipt.mystreaks.widget.DiaryWidgetProvider.triggerUpdate(requireContext())
             },
             onEditClicked = { task -> showAddTaskForDayDialog(task) },
             onArchiveClicked = { task ->
                 viewModel.updateTask(task.copy(isArchived = true))
                 cancelTaskAlarm(task.id, task.name)
+                pt.ipt.mystreaks.widget.DiaryWidgetProvider.triggerUpdate(requireContext())
                 Snackbar.make(binding.root, getString(R.string.archive), Snackbar.LENGTH_LONG)
                     .setAction(getString(R.string.undo)) {
                         viewModel.updateTask(task.copy(isArchived = false))
+                        pt.ipt.mystreaks.widget.DiaryWidgetProvider.triggerUpdate(requireContext())
                     }.show()
             },
             onDeleteClicked = { task ->
                 viewModel.deleteTask(task)
                 cancelTaskAlarm(task.id, task.name)
+                pt.ipt.mystreaks.widget.DiaryWidgetProvider.triggerUpdate(requireContext())
                 Snackbar.make(binding.root, getString(R.string.delete), Snackbar.LENGTH_LONG)
                     .setAction(getString(R.string.undo)) {
                         viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
                             viewModel.insertTaskAndGetId(task)
                         }
+                        pt.ipt.mystreaks.widget.DiaryWidgetProvider.triggerUpdate(requireContext())
                     }.show()
             },
             onCompleteRequested = { candidateTask, onCancel ->
@@ -131,6 +136,7 @@ class DiaryFragment : Fragment(R.layout.fragment_diary) {
                     onComplete = { completedTask ->
                         viewModel.updateTask(completedTask)
                         cancelTaskAlarm(completedTask.id, completedTask.name)
+                        pt.ipt.mystreaks.widget.DiaryWidgetProvider.triggerUpdate(requireContext())
                         logViewModel.registrarAcao("DIARIO_TAREFA", "Concluiu '${completedTask.name}' no Diário")
                     },
                     onCancel = onCancel

@@ -304,7 +304,7 @@ class StreaksFragment : Fragment(R.layout.fragment_streaks) {
 
                 if (name.isNotBlank()) {
                     if (finalTag != null) {
-                        val exists = tagViewModel.allTags.value?.any { it.name.trim().equals(finalTag, true) } ?: false
+                        val exists = tagViewModel.allTags.value?.any { it.name.trim().equals(finalTag, true) && it.type == "S" } ?: false
                         if (!exists) tagViewModel.insert(Tag(name = finalTag, color = "#757575", type = "S"))
                     }
 
@@ -375,36 +375,34 @@ class StreaksFragment : Fragment(R.layout.fragment_streaks) {
         btnNext.setOnClickListener { currentMonth = currentMonth.plusMonths(1); updateCalendar() }
         updateCalendar()
 
-        // 2. Cálculo dos Recordes Ultra Seguro
+        // 2. Cálculo dos Recordes Ultra Seguro (deduplicado por período)
         var maxStreak = 0
         var currentStreakCalc = 0
-        var previousDateLd: LocalDate? = null
+        var previousPeriodLd: LocalDate? = null
 
-        val sortedDates = streak.completedDates.sorted()
-        for (dateMillis in sortedDates) {
-            val calLd = Instant.ofEpochMilli(dateMillis).atZone(ZoneId.systemDefault()).toLocalDate()
+        val distinctPeriods = streak.completedDates.map { dateMillis ->
+            val ld = Instant.ofEpochMilli(dateMillis).atZone(ZoneId.systemDefault()).toLocalDate()
+            when (streak.type) {
+                "S" -> ld.with(DayOfWeek.MONDAY)
+                "M" -> ld.withDayOfMonth(1)
+                else -> ld
+            }
+        }.distinct().sorted()
 
-            if (previousDateLd == null) {
+        for (periodLd in distinctPeriods) {
+            if (previousPeriodLd == null) {
                 currentStreakCalc = 1
             } else {
-                val prev = previousDateLd
-                when (streak.type) {
-                    "D" -> {
-                        val diffDays = ChronoUnit.DAYS.between(prev, calLd)
-                        if (diffDays == 1L) currentStreakCalc++ else if (diffDays > 1L) currentStreakCalc = 1
-                    }
-                    "S" -> {
-                        val diffWeeks = ChronoUnit.WEEKS.between(prev.with(DayOfWeek.MONDAY), calLd.with(DayOfWeek.MONDAY))
-                        if (diffWeeks == 1L) currentStreakCalc++ else if (diffWeeks > 1L) currentStreakCalc = 1
-                    }
-                    "M" -> {
-                        val diffMonths = ChronoUnit.MONTHS.between(prev.withDayOfMonth(1), calLd.withDayOfMonth(1))
-                        if (diffMonths == 1L) currentStreakCalc++ else if (diffMonths > 1L) currentStreakCalc = 1
-                    }
+                val prev = previousPeriodLd
+                val diff = when (streak.type) {
+                    "S" -> ChronoUnit.WEEKS.between(prev, periodLd)
+                    "M" -> ChronoUnit.MONTHS.between(prev, periodLd)
+                    else -> ChronoUnit.DAYS.between(prev, periodLd)
                 }
+                if (diff == 1L) currentStreakCalc++ else currentStreakCalc = 1
             }
             if (currentStreakCalc > maxStreak) maxStreak = currentStreakCalc
-            previousDateLd = calLd
+            previousPeriodLd = periodLd
         }
 
         val typeText = when(streak.type) {

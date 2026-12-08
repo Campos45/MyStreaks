@@ -18,11 +18,14 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.ColorUtils
 import androidx.core.text.HtmlCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import pt.ipt.mystreaks.R
@@ -73,13 +76,14 @@ class EditListActivity : AppCompatActivity() {
         setupFormatting()
         setupTagsDropdown()
         setupListeners()
+        updateBgColor(currentBgColor)
         loadListData()
     }
 
     private fun setupToolbars() {
         binding.tvToolbarTitle.text = if (currentListId == -1) getString(R.string.new_list) else getString(R.string.edit_list_title)
 
-        binding.btnBack.setInfoTooltip(R.string.cancel)
+        binding.btnBack.setInfoTooltip(R.string.save)
         binding.btnPin.setInfoTooltip(R.string.tooltip_pin)
         binding.btnBgColor.setInfoTooltip(R.string.tooltip_color)
         binding.btnArchiveList.setInfoTooltip(R.string.tooltip_archive)
@@ -248,7 +252,7 @@ class EditListActivity : AppCompatActivity() {
                 .setMessage(R.string.list_delete_confirm_msg)
                 .setPositiveButton(R.string.delete) { _, _ ->
                     loadedList?.let { target ->
-                        lifecycleScope.launch(Dispatchers.IO) {
+                        CoroutineScope(Dispatchers.IO + NonCancellable).launch {
                             repository.delete(target)
                             logRepository.insertLog(AppLog(type = "LISTA", message = "Eliminou a nota '${target.name}'"))
                         }
@@ -277,6 +281,18 @@ class EditListActivity : AppCompatActivity() {
         try {
             val colorInt = Color.parseColor(colorHex)
             binding.rootEditList.setBackgroundColor(colorInt)
+
+            // Ajustar cor do texto automaticamente para garantir contraste em modo claro e escuro
+            val isDarkBg = ColorUtils.calculateLuminance(colorInt) < 0.5
+            val textColor = if (isDarkBg) Color.WHITE else Color.parseColor("#1A202C")
+            val hintColor = if (isDarkBg) Color.parseColor("#CBD5E0") else Color.parseColor("#718096")
+
+            binding.etListName.setTextColor(textColor)
+            binding.etListName.setHintTextColor(hintColor)
+            binding.etListContent.setTextColor(textColor)
+            binding.etListContent.setHintTextColor(hintColor)
+            binding.etTag.setTextColor(textColor)
+            binding.etTag.setHintTextColor(hintColor)
         } catch (e: Exception) {
             // Ignore color parse error
         }
@@ -391,7 +407,7 @@ class EditListActivity : AppCompatActivity() {
         if (name.isNotBlank() || contentEditable.isNotBlank()) {
             val finalName = name.ifBlank { "Sem título" }
 
-            lifecycleScope.launch(Dispatchers.IO) {
+            CoroutineScope(Dispatchers.IO + NonCancellable).launch {
                 if (finalTag != null) {
                     val tags = database.tagDao().getAllTagsSyncList().filter { it.type == "L" }
                     val exists = tags.any { it.name.trim().equals(finalTag, true) }

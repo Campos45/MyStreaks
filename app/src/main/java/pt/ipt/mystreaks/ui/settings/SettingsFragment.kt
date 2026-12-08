@@ -161,6 +161,10 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                     // --------------------------------------------------------------
 
                     withContext(Dispatchers.Main) {
+                        pt.ipt.mystreaks.widget.DiaryWidgetProvider.triggerUpdate(requireContext())
+                        requireContext().sendBroadcast(Intent(android.appwidget.AppWidgetManager.ACTION_APPWIDGET_UPDATE).apply {
+                            setPackage(requireContext().packageName)
+                        })
                         Toast.makeText(requireContext(), "Importado com sucesso e Alarmes reativados! 📥⏰", Toast.LENGTH_LONG).show()
                     }
                 } catch (e: Exception) {

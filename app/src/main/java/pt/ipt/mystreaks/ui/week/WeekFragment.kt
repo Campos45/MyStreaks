@@ -289,12 +289,18 @@ class WeekFragment : Fragment(R.layout.fragment_week) {
                         completionDate = if (newState) System.currentTimeMillis() else null
                     )
                 )
+                if (newState) {
+                    cancelWeekReminder(task.id, task.name)
+                } else {
+                    scheduleWeekReminder(task.id, task.name, task.dueDate, task.reminderMinutesBefore)
+                }
                 DiaryWidgetProvider.triggerUpdate(requireContext())
             }
             .setNeutralButton(getString(R.string.tooltip_edit).substringBefore(" ")) { _, _ ->
                 showAddOrEditWeekActivityDialog(dayDate, task)
             }
             .setNegativeButton(R.string.delete) { _, _ ->
+                cancelWeekReminder(task.id, task.name)
                 taskViewModel.delete(task)
                 DiaryWidgetProvider.triggerUpdate(requireContext())
                 Toast.makeText(requireContext(), R.string.delete, Toast.LENGTH_SHORT).show()
@@ -406,7 +412,13 @@ class WeekFragment : Fragment(R.layout.fragment_week) {
 
         dialogBinding.btnEndTime.setOnClickListener {
             TimePickerDialog(requireContext(), { _, hour, minute ->
-                endTime = LocalTime.of(hour, minute)
+                val picked = LocalTime.of(hour, minute)
+                if (picked.isBefore(startTime)) {
+                    Toast.makeText(requireContext(), "A hora de fim não pode ser anterior ao início", Toast.LENGTH_SHORT).show()
+                    endTime = startTime.plusHours(1)
+                } else {
+                    endTime = picked
+                }
                 dialogBinding.btnEndTime.text = "Fim: ${endTime.format(timeFmt)}"
             }, endTime.hour, endTime.minute, true).show()
         }
@@ -489,6 +501,7 @@ class WeekFragment : Fragment(R.layout.fragment_week) {
         val alarmManager = requireContext().getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val intent = Intent(requireContext(), TaskAlarmReceiver::class.java).apply {
             putExtra("TASK_NAME", taskName)
+            putExtra("TASK_ID", taskId + 50_000)
             putExtra("IS_WEEK_REMINDER", true)
             putExtra("MINUTES_BEFORE", minutesBefore)
         }
@@ -507,6 +520,21 @@ class WeekFragment : Fragment(R.layout.fragment_week) {
         } catch (e: SecurityException) {
             alarmManager.set(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
         }
+    }
+
+    private fun cancelWeekReminder(taskId: Int, taskName: String) {
+        val alarmManager = requireContext().getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val intent = Intent(requireContext(), TaskAlarmReceiver::class.java).apply {
+            putExtra("TASK_NAME", taskName)
+            putExtra("TASK_ID", taskId + 50_000)
+        }
+        val pendingIntent = PendingIntent.getBroadcast(
+            requireContext(),
+            taskId + 50_000,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        alarmManager.cancel(pendingIntent)
     }
 
     override fun onDestroyView() {
