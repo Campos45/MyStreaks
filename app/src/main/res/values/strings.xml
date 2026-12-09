@@ -158,7 +158,7 @@
     <string name="sync_section_title">Sincronização E2EE (Tailscale)</string>
     <string name="sync_server_url_hint">URL Tailscale (ex: http://100.x.y.z:8443)</string>
     <string name="sync_google_client_id_hint">Google Web Client ID (opcional)</string>
-    <string name="sync_advanced_oauth">Avançado (Client ID opcional)</string>
+    <string name="sync_advanced_oauth">Configurar servidor</string>
     <string name="sync_sign_in_google">Entrar com Google</string>
     <string name="sync_now">Sincronizar Agora</string>
     <string name="sync_unlock_vault">Desbloquear Cofre</string>

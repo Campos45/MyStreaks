@@ -27,6 +27,11 @@ data class SyncResult(
     val latestRevision: Long
 )
 
+data class AuthClientIds(
+    val webClientId: String,
+    val desktopClientId: String
+)
+
 sealed class KeyBundleCheckResult {
     data class ExistingVault(val config: VaultConfig) : KeyBundleCheckResult()
     object NoVaultOnServer : KeyBundleCheckResult()
@@ -38,28 +43,45 @@ class SyncManager(private val context: Context) {
     private val db = AppDatabase.getDatabase(appContext)
     val store = SyncVaultStore(appContext)
 
-    suspend fun resolveGoogleClientId(serverUrl: String, overrideClientId: String? = null): String {
+    fun normalizeServerUrl(raw: String): String = Companion.normalizeServerUrl(raw)
+
+    suspend fun resolveAuthClientIds(serverUrl: String, overrideClientId: String? = null): AuthClientIds {
         val manual = overrideClientId?.trim().orEmpty()
         if (manual.isNotBlank()) {
             store.saveGoogleClientId(manual)
-            return manual
+            return AuthClientIds(webClientId = manual, desktopClientId = manual)
         }
-        val baseUrl = serverUrl.trim().trimEnd('/')
+        val baseUrl = normalizeServerUrl(serverUrl)
         require(baseUrl.startsWith("http://") || baseUrl.startsWith("https://")) {
-            "URL do servidor deve começar por http:// ou https://"
+            "URL do servidor inválido."
         }
         val api = SyncApiService.create(baseUrl)
-        val resp = api.getAuthConfig()
+        val resp = try {
+            api.getAuthConfig()
+        } catch (e: javax.net.ssl.SSLException) {
+            throw IllegalStateException(
+                "Erro HTTPS/TLS em $baseUrl. Se ligas direto à porta :8443 do CasaOS sem 'tailscale serve', usa http:// em vez de https://."
+            )
+        }
         if (resp.isSuccessful && resp.body() != null) {
-            val cid = resp.body()!!.googleClientId.trim()
-            if (cid.isNotBlank()) {
-                store.saveGoogleClientId(cid)
-                return cid
+            val body = resp.body()!!
+            val webId = body.googleClientId.trim()
+            val desktopId = body.desktopClientId.trim().ifBlank { webId }
+            if (webId.isNotBlank() || desktopId.isNotBlank()) {
+                if (webId.isNotBlank()) store.saveGoogleClientId(webId)
+                return AuthClientIds(
+                    webClientId = webId.ifBlank { desktopId },
+                    desktopClientId = desktopId.ifBlank { webId }
+                )
             }
         }
         val cached = store.getGoogleClientId()
-        if (cached.isNotBlank()) return cached
+        if (cached.isNotBlank()) return AuthClientIds(cached, cached)
         throw IllegalStateException("GOOGLE_CLIENT_ID não configurado no servidor CasaOS.")
+    }
+
+    suspend fun resolveGoogleClientId(serverUrl: String, overrideClientId: String? = null): String {
+        return resolveAuthClientIds(serverUrl, overrideClientId).webClientId
     }
 
     suspend fun authenticateWithGoogle(
@@ -67,7 +89,7 @@ class SyncManager(private val context: Context) {
         idToken: String,
         deviceName: String
     ): KeyBundleCheckResult {
-        val baseUrl = serverUrl.trim().trimEnd('/')
+        val baseUrl = normalizeServerUrl(serverUrl)
         require(baseUrl.startsWith("http://") || baseUrl.startsWith("https://")) {
             "URL do servidor deve começar por http:// ou https://"
         }
@@ -214,7 +236,7 @@ class SyncManager(private val context: Context) {
         redirectUri: String,
         deviceName: String
     ): KeyBundleCheckResult {
-        val baseUrl = serverUrl.trim().trimEnd('/')
+        val baseUrl = normalizeServerUrl(serverUrl)
         require(baseUrl.startsWith("http://") || baseUrl.startsWith("https://")) {
             "URL do servidor deve começar por http:// ou https://"
         }
@@ -832,6 +854,24 @@ class SyncManager(private val context: Context) {
                 ExistingWorkPolicy.REPLACE,
                 req
             )
+        }
+
+        fun normalizeServerUrl(raw: String): String {
+            var trimmed = raw.trim().trimEnd('/')
+            if (trimmed.isEmpty()) return ""
+            val lower = trimmed.lowercase()
+            trimmed = when {
+                lower.startsWith("http://") -> "http://" + trimmed.substring(7)
+                lower.startsWith("https://") -> "https://" + trimmed.substring(8)
+                lower.startsWith("100.") ||
+                    lower.startsWith("192.168.") ||
+                    lower.startsWith("10.") ||
+                    lower.startsWith("127.") ||
+                    lower.startsWith("localhost") ||
+                    lower.contains(":8443") -> "http://$trimmed"
+                else -> "https://$trimmed"
+            }
+            return trimmed
         }
     }
 }

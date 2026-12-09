@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import com.google.gson.Gson
+import pt.ipt.mystreaks.BuildConfig
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
 import java.util.Base64
@@ -17,7 +18,10 @@ class SyncVaultStore(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val gson = Gson()
 
-    fun getServerUrl(): String = prefs.getString(KEY_SERVER_URL, "")?.trim()?.trimEnd('/') ?: ""
+    fun getServerUrl(): String {
+        val saved = prefs.getString(KEY_SERVER_URL, "")?.trim()?.trimEnd('/') ?: ""
+        return saved.ifBlank { BuildConfig.DEFAULT_SERVER_URL.trim().trimEnd('/') }
+    }
 
     fun saveServerUrl(url: String) {
         prefs.edit().putString(KEY_SERVER_URL, url.trim().trimEnd('/')).apply()

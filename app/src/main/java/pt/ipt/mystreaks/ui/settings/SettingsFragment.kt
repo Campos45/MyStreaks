@@ -333,7 +333,8 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
         }
 
         binding.btnToggleAdvancedOAuth.setOnClickListener {
-            val isVis = binding.tilGoogleClientId.visibility == View.VISIBLE
+            val isVis = binding.tilServerUrl.visibility == View.VISIBLE
+            binding.tilServerUrl.visibility = if (isVis) View.GONE else View.VISIBLE
             binding.tilGoogleClientId.visibility = if (isVis) View.GONE else View.VISIBLE
         }
 
@@ -343,7 +344,7 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
 
         binding.btnSyncNow.setOnClickListener {
             val url = binding.etSyncServerUrl.text?.toString()?.trim().orEmpty()
-            if (url.isNotBlank()) store.saveServerUrl(url)
+            if (url.isNotBlank()) store.saveServerUrl(syncManager.normalizeServerUrl(url))
             performSyncNow()
         }
 
@@ -353,7 +354,7 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
 
         binding.btnServerBackups.setOnClickListener {
             val url = binding.etSyncServerUrl.text?.toString()?.trim().orEmpty()
-            if (url.isNotBlank()) store.saveServerUrl(url)
+            if (url.isNotBlank()) store.saveServerUrl(syncManager.normalizeServerUrl(url))
             showServerBackupsDialog()
         }
 
@@ -389,7 +390,12 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
         val unlocked = store.isVaultUnlocked()
 
         if (!authed) {
-            binding.tvSyncStatus.text = "Desligado — configura o URL Tailscale e entra com Google"
+            val hasServer = store.getServerUrl().isNotBlank()
+            binding.tvSyncStatus.text = if (hasServer) {
+                "Pronto para iniciar sessão com Google"
+            } else {
+                "Sincronização desligada"
+            }
             binding.btnGoogleSignIn.visibility = View.VISIBLE
             binding.btnToggleAdvancedOAuth.visibility = View.VISIBLE
             binding.layoutSyncAuthedActions.visibility = View.GONE
@@ -400,6 +406,7 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
             val tlsWarn = if (store.getServerUrl().startsWith("http://")) " (HTTP)" else ""
             binding.tvSyncStatus.text = "$email • rev $rev • $vaultState$tlsWarn"
             binding.btnGoogleSignIn.visibility = View.GONE
+            binding.tilServerUrl.visibility = View.GONE
             binding.tilGoogleClientId.visibility = View.GONE
             binding.btnToggleAdvancedOAuth.visibility = View.GONE
             binding.layoutSyncAuthedActions.visibility = View.VISIBLE
@@ -411,38 +418,78 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
     }
 
     private fun startGoogleSignIn() {
-        val serverUrl = binding.etSyncServerUrl.text?.toString()?.trim().orEmpty()
+        val typedUrl = binding.etSyncServerUrl.text?.toString()?.trim().orEmpty()
+        val candidateUrl = typedUrl.ifBlank { syncManager.store.getServerUrl() }
+        if (candidateUrl.isBlank()) {
+            promptServerUrlThenSignIn()
+            return
+        }
+        executeGoogleSignIn(syncManager.normalizeServerUrl(candidateUrl))
+    }
+
+    private fun promptServerUrlThenSignIn() {
+        val ctx = requireContext()
+        val container = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 24, 48, 8)
+        }
+        val etUrl = EditText(ctx).apply {
+            hint = "http://100.x.y.z:8443 ou https://servidor.ts.net"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        }
+        container.addView(etUrl)
+
+        MaterialAlertDialogBuilder(ctx)
+            .setTitle("Servidor CasaOS (1.ª vez)")
+            .setMessage("Indica o endereço Tailscale do teu servidor MyStreaks. Só precisas de fazer isto uma vez.")
+            .setView(container)
+            .setPositiveButton("Continuar") { _, _ ->
+                val raw = etUrl.text.toString().trim()
+                if (raw.isBlank()) {
+                    Toast.makeText(ctx, "Endereço inválido.", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                val normalized = syncManager.normalizeServerUrl(raw)
+                binding.etSyncServerUrl.setText(normalized)
+                syncManager.store.saveServerUrl(normalized)
+                executeGoogleSignIn(normalized)
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun executeGoogleSignIn(serverUrl: String) {
         val manualClientId = if (binding.tilGoogleClientId.visibility == View.VISIBLE) {
             binding.etGoogleClientId.text?.toString()?.trim()
         } else {
             null
         }
-        if (serverUrl.isBlank()) {
-            Toast.makeText(requireContext(), "Introduz o URL do servidor Tailscale.", Toast.LENGTH_SHORT).show()
-            return
-        }
-        if (serverUrl.startsWith("http://")) {
-            Toast.makeText(requireContext(), "Dica: usa https:// (tailscale serve) para maior segurança.", Toast.LENGTH_SHORT).show()
-        }
-
+        binding.etSyncServerUrl.setText(serverUrl)
         syncManager.store.saveServerUrl(serverUrl)
         binding.btnGoogleSignIn.isEnabled = false
 
         viewLifecycleOwner.lifecycleScope.launch {
             try {
-                val clientId = withContext(Dispatchers.IO) {
-                    syncManager.resolveGoogleClientId(serverUrl, manualClientId)
+                val authIds = withContext(Dispatchers.IO) {
+                    syncManager.resolveAuthClientIds(serverUrl, manualClientId)
                 }
                 val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+                val credStartMs = System.currentTimeMillis()
                 val keyBundleState = try {
-                    val idToken = requestGoogleIdToken(clientId)
+                    val idToken = requestGoogleIdToken(authIds.webClientId)
                     withContext(Dispatchers.IO) {
                         syncManager.authenticateWithGoogle(serverUrl, idToken, deviceName)
                     }
                 } catch (credErr: GetCredentialException) {
-                    if (credErr is GetCredentialCancellationException) throw credErr
-                    // Fallback via Browser Loopback PKCE (para dispositivos sem Google Play Services)
-                    val pkce = pt.ipt.mystreaks.sync.LoopbackOAuthHelper.authorizeViaBrowser(requireContext(), clientId)
+                    val elapsedMs = System.currentTimeMillis() - credStartMs
+                    if (credErr is GetCredentialCancellationException && elapsedMs > 1200L) {
+                        throw credErr
+                    }
+                    // Fallback automático via Browser PKCE (quando OneTap/SHA-1 não está disponível ou falha rápido)
+                    val pkce = pt.ipt.mystreaks.sync.LoopbackOAuthHelper.authorizeViaBrowser(
+                        requireContext(),
+                        authIds.desktopClientId
+                    )
                     withContext(Dispatchers.IO) {
                         syncManager.authenticateWithGoogleCode(
                             serverUrl = serverUrl,

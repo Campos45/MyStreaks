@@ -208,4 +208,12 @@ class SyncPayloadMapperTest {
         assertEquals("😄", diaryRestored.mood)
         assertNull(diaryRestored.deletedAt)
     }
+
+    @Test
+    fun normalizeServerUrl_handlesSchemesAndTailscaleHosts() {
+        assertEquals("http://100.64.0.10:8443", pt.ipt.mystreaks.sync.SyncManager.normalizeServerUrl("100.64.0.10:8443/"))
+        assertEquals("https://casaos.tail123.ts.net", pt.ipt.mystreaks.sync.SyncManager.normalizeServerUrl("casaos.tail123.ts.net/"))
+        assertEquals("https://casaos.tail123.ts.net", pt.ipt.mystreaks.sync.SyncManager.normalizeServerUrl("HTTPS://casaos.tail123.ts.net/"))
+        assertEquals("http://100.64.0.10:8443", pt.ipt.mystreaks.sync.SyncManager.normalizeServerUrl("HTTP://100.64.0.10:8443/"))
+    }
 }

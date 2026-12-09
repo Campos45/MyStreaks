@@ -6,6 +6,18 @@ plugins {
     id("org.jetbrains.kotlin.kapt")
 }
 
+val localPropsFile = rootProject.file("local.properties")
+val localProps = Properties().apply {
+    if (localPropsFile.exists()) {
+        localPropsFile.inputStream().use { load(it) }
+    }
+}
+val defaultServerUrl = (localProps.getProperty("MYSTREAKS_SERVER_URL") ?: "")
+    .trim()
+    .trimEnd('/')
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
+
 val keystorePropsFile = rootProject.file("keystore.properties")
 val keystoreProps = Properties().apply {
     if (keystorePropsFile.exists()) {
@@ -24,6 +36,7 @@ android {
         versionCode = 4
         versionName = "1.3.0"
 
+        buildConfigField("String", "DEFAULT_SERVER_URL", "\"$defaultServerUrl\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -60,6 +73,7 @@ android {
 
     buildFeatures {
         viewBinding = true
+        buildConfig = true
     }
 }
 

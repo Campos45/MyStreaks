@@ -299,9 +299,11 @@
                     android:layout_marginBottom="10dp" />
 
                 <com.google.android.material.textfield.TextInputLayout
+                    android:id="@+id/tilServerUrl"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:hint="@string/sync_server_url_hint"
+                    android:visibility="gone"
                     android:layout_marginBottom="8dp">
 
                     <com.google.android.material.textfield.TextInputEditText
