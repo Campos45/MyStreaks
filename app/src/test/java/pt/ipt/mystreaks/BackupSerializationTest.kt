@@ -4,6 +4,7 @@ import com.google.gson.Gson
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Test
+import pt.ipt.mystreaks.data.BackupJsonParser
 import pt.ipt.mystreaks.data.MyFullBackup
 import pt.ipt.mystreaks.data.model.MyList
 import pt.ipt.mystreaks.data.model.Streak
@@ -55,6 +56,45 @@ class BackupSerializationTest {
         assertEquals(1, restoredBackup.lists?.size)
         assertTrue(restoredBackup.lists?.first()?.isPinned == true)
         assertEquals(1, restoredBackup.tags?.size)
+    }
+
+    @Test
+    fun legacyBackupWithoutSyncFieldsOrNonNullLists_parsesSafely() {
+        val legacyJson = """
+            {
+              "tags": [{"id": 1, "name": "Saúde", "color": "#4CAF50"}],
+              "streaks": [{"id": 2, "name": "Água 2L", "type": "D"}],
+              "tasks": [{"id": 3, "name": "Comprar café", "priority": 1}],
+              "lists": [{"id": 4, "name": "Ideias", "isPinned": true}],
+              "diaryEntries": [{"dateMillis": 1733702400000, "content": "Dia ótimo"}]
+            }
+        """.trimIndent()
+
+        val parsed = BackupJsonParser.parse(legacyJson, gson)
+        assertEquals(1, parsed.tags?.size)
+        assertEquals("", parsed.tags?.first()?.type)
+
+        assertEquals(1, parsed.streaks?.size)
+        val streak = parsed.streaks!!.first()
+        assertNotNull(streak.syncId)
+        assertNotNull(streak.completedDates)
+        assertNotNull(streak.notifyDays)
+        assertNotNull(streak.history)
+
+        assertEquals(1, parsed.tasks?.size)
+        val task = parsed.tasks!!.first()
+        assertNotNull(task.syncId)
+        assertNotNull(task.subTasks)
+
+        assertEquals(1, parsed.lists?.size)
+        val list = parsed.lists!!.first()
+        assertNotNull(list.syncId)
+        assertEquals("", list.content)
+
+        assertEquals(1, parsed.diaryEntries?.size)
+        val diary = parsed.diaryEntries!!.first()
+        assertNotNull(diary.syncId)
+        assertEquals("Dia ótimo", diary.content)
     }
 
     private fun assertTrue(b: Boolean) {

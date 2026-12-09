@@ -95,17 +95,23 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
         uri?.let {
             viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
                 try {
-                    val json = InputStreamReader(requireContext().contentResolver.openInputStream(it)).readText()
-                    val backup = gson.fromJson(json, MyFullBackup::class.java)
+                    val input = requireContext().contentResolver.openInputStream(it)
+                        ?: throw IllegalStateException("Não foi possível abrir o ficheiro.")
+                    val json = InputStreamReader(input).use { reader -> reader.readText() }
+                    val backup = pt.ipt.mystreaks.data.BackupJsonParser.parse(json, gson)
                     val now = System.currentTimeMillis()
 
                     // 1. INSERE/ATUALIZA NA BASE DE DADOS COM SYNC_ID DETERMINÍSTICO
                     database.withTransaction {
                         backup.tags?.forEach { tag ->
-                            val types = if (tag.type.isNullOrEmpty()) listOf("S", "T", "L") else listOf(tag.type)
+                            val types = if (tag.type.isBlank()) listOf("S", "T", "L") else listOf(tag.type)
+                            val multiType = types.size > 1
                             for (t in types) {
-                                val sid = tag.syncId.takeIf { it.isNotBlank() }
-                                    ?: CryptoManager.deterministicSyncId("tag", "$t:${tag.name}")
+                                val sid = if (!multiType && tag.syncId.isNotBlank()) {
+                                    tag.syncId
+                                } else {
+                                    CryptoManager.deterministicSyncId("tag", "$t:${tag.name}")
+                                }
                                 val existing = database.tagDao().getTagBySyncId(sid)
                                 database.tagDao().upsert(
                                     tag.copy(
@@ -122,16 +128,10 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                         }
 
                         backup.tasks?.forEach { task ->
-                            val p = if (task.priority == 0) 3 else task.priority.coerceIn(1, 5)
-                            val naturalKey = "${task.name}:${task.dueDate ?: 0}:${task.orderIndex}"
-                            val sid = task.syncId.takeIf { it.isNotBlank() }
-                                ?: CryptoManager.deterministicSyncId("task", naturalKey)
-                            val existing = database.taskDao().getTaskBySyncId(sid)
+                            val existing = database.taskDao().getTaskBySyncId(task.syncId)
                             database.taskDao().upsert(
                                 task.copy(
                                     id = existing?.id ?: 0,
-                                    priority = p,
-                                    syncId = sid,
                                     updatedAt = now,
                                     deletedAt = null,
                                     baseRevision = existing?.baseRevision ?: 0L,
@@ -141,15 +141,10 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                         }
 
                         backup.streaks?.forEach { streak ->
-                            val stype = streak.type.ifBlank { "D" }
-                            val sid = streak.syncId.takeIf { it.isNotBlank() }
-                                ?: CryptoManager.deterministicSyncId("streak", "$stype:${streak.name}")
-                            val existing = database.streakDao().getStreakBySyncId(sid)
+                            val existing = database.streakDao().getStreakBySyncId(streak.syncId)
                             database.streakDao().upsert(
                                 streak.copy(
                                     id = existing?.id ?: 0,
-                                    type = stype,
-                                    syncId = sid,
                                     updatedAt = now,
                                     deletedAt = null,
                                     baseRevision = existing?.baseRevision ?: 0L,
@@ -159,15 +154,10 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                         }
 
                         backup.lists?.forEach { list ->
-                            val title = list.name.trim().ifEmpty { "Sem título" }
-                            val sid = list.syncId.takeIf { it.isNotBlank() }
-                                ?: CryptoManager.deterministicSyncId("list", "$title:${list.orderIndex}")
-                            val existing = database.myListDao().getListBySyncId(sid)
+                            val existing = database.myListDao().getListBySyncId(list.syncId)
                             database.myListDao().upsert(
                                 list.copy(
                                     id = existing?.id ?: 0,
-                                    name = title,
-                                    syncId = sid,
                                     updatedAt = now,
                                     deletedAt = null,
                                     baseRevision = existing?.baseRevision ?: 0L,
@@ -177,16 +167,20 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                         }
 
                         backup.diaryEntries?.forEach { entry ->
-                            val dateIso = DateHelper.toLocalDate(entry.dateMillis).toString()
-                            val sid = entry.syncId.takeIf { it.isNotBlank() }
-                                ?: CryptoManager.deterministicSyncId("diary", dateIso)
-                            val existing = database.diaryDao().getEntryByDateIncludingDeleted(entry.dateMillis)
+                            val existingByDate = database.diaryDao().getEntryByDateIncludingDeleted(entry.dateMillis)
+                            val existingBySync = database.diaryDao().getEntryBySyncId(entry.syncId)
+                            val resolvedSyncId = when {
+                                existingByDate != null -> existingByDate.syncId
+                                existingBySync != null && existingBySync.dateMillis != entry.dateMillis ->
+                                    java.util.UUID.randomUUID().toString()
+                                else -> entry.syncId
+                            }
                             database.diaryDao().upsert(
                                 entry.copy(
-                                    syncId = sid,
+                                    syncId = resolvedSyncId,
                                     updatedAt = now,
                                     deletedAt = null,
-                                    baseRevision = existing?.baseRevision ?: 0L,
+                                    baseRevision = existingByDate?.baseRevision ?: 0L,
                                     isDirty = true
                                 )
                             )
@@ -257,7 +251,8 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                     }
                 } catch (e: Exception) {
                     withContext(Dispatchers.Main) {
-                        Toast.makeText(requireContext(), "Erro ao importar", Toast.LENGTH_SHORT).show()
+                        val detail = e.localizedMessage?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+                        Toast.makeText(requireContext(), "Erro ao importar: $detail", Toast.LENGTH_LONG).show()
                     }
                 }
             }
