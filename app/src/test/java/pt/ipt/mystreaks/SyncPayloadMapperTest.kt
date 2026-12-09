@@ -1,0 +1,211 @@
+package pt.ipt.mystreaks
+
+import com.google.gson.JsonParser
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import pt.ipt.mystreaks.data.model.DiaryEntry
+import pt.ipt.mystreaks.data.model.MyList
+import pt.ipt.mystreaks.data.model.Streak
+import pt.ipt.mystreaks.data.model.StreakRecord
+import pt.ipt.mystreaks.data.model.SubTask
+import pt.ipt.mystreaks.data.model.Tag
+import pt.ipt.mystreaks.data.model.Task
+import pt.ipt.mystreaks.sync.SyncPayloadMapper
+import pt.ipt.mystreaks.utils.DateHelper
+import java.time.LocalDate
+
+class SyncPayloadMapperTest {
+
+    @Test
+    fun streakPayload_roundtripsProtocolV1Json() {
+        val todayMillis = DateHelper.startOfDayMillis(LocalDate.now())
+        val streak = Streak(
+            id = 4,
+            name = "Meditar",
+            type = "D",
+            isArchived = false,
+            orderIndex = 2,
+            remindHour = 8,
+            remindMinute = 30,
+            tag = "Saúde",
+            completedDates = listOf(todayMillis),
+            notifyDays = listOf(1, 3, 5),
+            history = listOf(StreakRecord(10, 1700000000000L, 1700864000000L)),
+            syncId = "sync-streak-1"
+        )
+
+        val json = SyncPayloadMapper.streakToJson(streak)
+        val obj = JsonParser.parseString(json).asJsonObject
+        assertEquals("sync-streak-1", obj.get("sync_id").asString)
+        assertFalse(obj.get("is_archived").asBoolean)
+        assertTrue(obj.get("completed_dates_json").isJsonPrimitive)
+
+        val restored = SyncPayloadMapper.streakFromJson(
+            syncId = "sync-streak-1",
+            json = json,
+            revision = 7L,
+            updatedAt = 1733702400000L,
+            deletedAt = null,
+            existing = streak
+        )
+        assertEquals(4, restored.id)
+        assertEquals("Meditar", restored.name)
+        assertEquals(1, restored.completedDates.size)
+        assertEquals(listOf(1, 3, 5), restored.notifyDays)
+        assertEquals(1, restored.history.size)
+        assertEquals(7L, restored.baseRevision)
+        assertFalse(restored.isDirty)
+    }
+
+    @Test
+    fun taskPayload_roundtripsSubtasksAndPreservesLegacyPayload() {
+        val existing = Task(
+            id = 9,
+            name = "Original",
+            subTasks = listOf(SubTask("Passo 1", true)),
+            syncId = "sync-task-1"
+        )
+        val remote = Task(
+            name = "Atualizada",
+            isCompleted = true,
+            completionDate = 1733702400000L,
+            subTasks = listOf(
+                SubTask("Passo A", true, "sub-1"),
+                SubTask("Passo B", false, "sub-2")
+            ),
+            priority = 5,
+            tag = "Trabalho",
+            orderIndex = 1,
+            notes = "Detalhes",
+            dueDate = 1733700000000L,
+            endDate = 1733701000000L,
+            reminderMinutesBefore = 15,
+            recurrenceId = "rec-uuid",
+            isArchived = false,
+            completionNote = "Concluído",
+            syncId = "sync-task-1"
+        )
+
+        val json = SyncPayloadMapper.taskToJson(remote)
+        val applied = SyncPayloadMapper.taskFromJson(
+            syncId = "sync-task-1",
+            json = json,
+            revision = 12L,
+            updatedAt = 1733702500000L,
+            deletedAt = null,
+            existing = existing
+        )
+
+        assertEquals(9, applied.id)
+        assertEquals("Atualizada", applied.name)
+        assertEquals(5, applied.priority)
+        assertTrue(applied.isCompleted)
+        assertEquals("rec-uuid", applied.recurrenceId)
+        assertEquals("Concluído", applied.completionNote)
+        assertEquals(2, applied.subTasks.size)
+        assertEquals("Passo A", applied.subTasks[0].name)
+        assertTrue(applied.subTasks[0].isCompleted)
+        assertEquals("sub-1", applied.subTasks[0].syncId)
+        assertEquals(12L, applied.baseRevision)
+        assertFalse(applied.isDirty)
+
+        // Legacy payload without "subtasks" key preserves existing subtasks
+        val legacyObj = JsonParser.parseString(json).asJsonObject
+        legacyObj.remove("subtasks")
+        val appliedLegacy = SyncPayloadMapper.taskFromJson(
+            syncId = "sync-task-1",
+            json = legacyObj.toString(),
+            revision = 13L,
+            updatedAt = 1733702600000L,
+            deletedAt = null,
+            existing = existing
+        )
+        assertEquals(1, appliedLegacy.subTasks.size)
+        assertEquals("Passo 1", appliedLegacy.subTasks[0].name)
+    }
+
+    @Test
+    fun streakMerge_unionsDatesAcrossDevices() {
+        val day1 = DateHelper.startOfDayMillis(LocalDate.of(2026, 12, 7))
+        val day2 = DateHelper.startOfDayMillis(LocalDate.of(2026, 12, 8))
+        val day3 = DateHelper.startOfDayMillis(LocalDate.of(2026, 12, 9))
+
+        val local = Streak(name = "Ler", type = "D", completedDates = listOf(day1, day2), syncId = "s1")
+        val remote = Streak(name = "Ler", type = "D", completedDates = listOf(day2, day3), syncId = "s1")
+
+        val mergedJson = SyncPayloadMapper.mergeStreakJsonDates(
+            SyncPayloadMapper.streakToJson(local),
+            SyncPayloadMapper.streakToJson(remote)
+        )
+        val merged = SyncPayloadMapper.streakFromJson("s1", mergedJson, 5L, 1000L, null)
+        assertEquals(3, merged.completedDates.size)
+        assertTrue(merged.completedDates.containsAll(listOf(day1, day2, day3)))
+    }
+
+    @Test
+    fun listTagAndDiaryPayloads_roundtripCorrectly() {
+        val list = MyList(
+            id = 3,
+            name = "Compras",
+            content = "<b>Leite</b>",
+            tag = "Casa",
+            backgroundColor = "#FFFBEB",
+            isPinned = true,
+            orderIndex = 1,
+            isArchived = false,
+            syncId = "sync-list-1"
+        )
+        val listRestored = SyncPayloadMapper.listFromJson(
+            syncId = "sync-list-1",
+            json = SyncPayloadMapper.listToJson(list),
+            revision = 2L,
+            updatedAt = 100L,
+            deletedAt = null,
+            existing = list
+        )
+        assertEquals("Compras", listRestored.name)
+        assertTrue(listRestored.isPinned)
+        assertEquals(3, listRestored.id)
+
+        val tag = Tag(id = 5, name = "Estudo", color = "#448AFF", type = "T", syncId = "sync-tag-1")
+        val tagRestored = SyncPayloadMapper.tagFromJson(
+            syncId = "sync-tag-1",
+            json = SyncPayloadMapper.tagToJson(tag),
+            revision = 3L,
+            updatedAt = 200L,
+            deletedAt = null,
+            existing = tag
+        )
+        assertEquals("Estudo", tagRestored.name)
+        assertEquals("#448AFF", tagRestored.color)
+        assertEquals("T", tagRestored.type)
+
+        val dateMillis = DateHelper.startOfDayMillis(LocalDate.of(2026, 12, 9))
+        val diary = DiaryEntry(
+            dateMillis = dateMillis,
+            content = "Dia produtivo",
+            updatedAt = 300L,
+            mood = "😄",
+            syncId = "sync-diary-1"
+        )
+        val diaryJson = SyncPayloadMapper.diaryToJson(diary)
+        val diaryObj = JsonParser.parseString(diaryJson).asJsonObject
+        assertEquals("2026-12-09", diaryObj.get("date_iso").asString)
+        assertEquals("😄", diaryObj.get("mood").asString)
+
+        val diaryRestored = SyncPayloadMapper.diaryFromJson(
+            syncId = "sync-diary-1",
+            json = diaryJson,
+            revision = 4L,
+            updatedAt = 300L,
+            deletedAt = null
+        )
+        assertEquals(dateMillis, diaryRestored.dateMillis)
+        assertEquals("Dia produtivo", diaryRestored.content)
+        assertEquals("😄", diaryRestored.mood)
+        assertNull(diaryRestored.deletedAt)
+    }
+}

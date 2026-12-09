@@ -3,18 +3,32 @@ package pt.ipt.mystreaks.ui.settings
 import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
+import android.text.InputType
 import android.view.View
+import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.NoCredentialException
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.asLiveData
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.room.withTransaction
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -22,14 +36,18 @@ import com.google.gson.Gson
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import pt.ipt.mystreaks.ui.logs.LogsActivity
-import pt.ipt.mystreaks.ui.medals.MedalsActivity
 import pt.ipt.mystreaks.R
 import pt.ipt.mystreaks.data.AppDatabase
 import pt.ipt.mystreaks.data.MyFullBackup
 import pt.ipt.mystreaks.data.model.Tag
 import pt.ipt.mystreaks.databinding.FragmentSettingsBinding
+import pt.ipt.mystreaks.sync.CryptoManager
+import pt.ipt.mystreaks.sync.KeyBundleCheckResult
+import pt.ipt.mystreaks.sync.SyncManager
+import pt.ipt.mystreaks.ui.logs.LogsActivity
+import pt.ipt.mystreaks.ui.medals.MedalsActivity
 import pt.ipt.mystreaks.utils.AppPreferences
+import pt.ipt.mystreaks.utils.DateHelper
 import pt.ipt.mystreaks.utils.HexagonColorPickerView
 import pt.ipt.mystreaks.utils.setInfoTooltip
 import java.io.InputStreamReader
@@ -42,6 +60,7 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
 
     private lateinit var tagViewModel: TagViewModel
     private val database by lazy { AppDatabase.getDatabase(requireContext()) }
+    private val syncManager by lazy { SyncManager(requireContext()) }
     private val gson = Gson()
 
     private val exportLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -78,45 +97,117 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                 try {
                     val json = InputStreamReader(requireContext().contentResolver.openInputStream(it)).readText()
                     val backup = gson.fromJson(json, MyFullBackup::class.java)
+                    val now = System.currentTimeMillis()
 
-                    // 1. INSERE NA BASE DE DADOS
+                    // 1. INSERE/ATUALIZA NA BASE DE DADOS COM SYNC_ID DETERMINÍSTICO
                     database.withTransaction {
                         backup.tags?.forEach { tag ->
-                            if (tag.type.isNullOrEmpty()) {
-                                database.tagDao().insert(tag.copy(id = 0, type = "S"))
-                                database.tagDao().insert(tag.copy(id = 0, type = "T"))
-                                database.tagDao().insert(tag.copy(id = 0, type = "L"))
-                            } else {
-                                database.tagDao().insert(tag)
+                            val types = if (tag.type.isNullOrEmpty()) listOf("S", "T", "L") else listOf(tag.type)
+                            for (t in types) {
+                                val sid = tag.syncId.takeIf { it.isNotBlank() }
+                                    ?: CryptoManager.deterministicSyncId("tag", "$t:${tag.name}")
+                                val existing = database.tagDao().getTagBySyncId(sid)
+                                database.tagDao().upsert(
+                                    tag.copy(
+                                        id = existing?.id ?: 0,
+                                        type = t,
+                                        syncId = sid,
+                                        updatedAt = now,
+                                        deletedAt = null,
+                                        baseRevision = existing?.baseRevision ?: 0L,
+                                        isDirty = true
+                                    )
+                                )
                             }
                         }
 
                         backup.tasks?.forEach { task ->
-                            val p = if (task.priority == 0) 3 else task.priority
-                            database.taskDao().insert(task.copy(priority = p))
+                            val p = if (task.priority == 0) 3 else task.priority.coerceIn(1, 5)
+                            val naturalKey = "${task.name}:${task.dueDate ?: 0}:${task.orderIndex}"
+                            val sid = task.syncId.takeIf { it.isNotBlank() }
+                                ?: CryptoManager.deterministicSyncId("task", naturalKey)
+                            val existing = database.taskDao().getTaskBySyncId(sid)
+                            database.taskDao().upsert(
+                                task.copy(
+                                    id = existing?.id ?: 0,
+                                    priority = p,
+                                    syncId = sid,
+                                    updatedAt = now,
+                                    deletedAt = null,
+                                    baseRevision = existing?.baseRevision ?: 0L,
+                                    isDirty = true
+                                )
+                            )
                         }
 
-                        backup.streaks?.forEach { database.streakDao().insert(it) }
-                        backup.lists?.forEach { database.myListDao().insert(it) }
-                        backup.diaryEntries?.forEach { database.diaryDao().upsert(it) }
+                        backup.streaks?.forEach { streak ->
+                            val stype = streak.type.ifBlank { "D" }
+                            val sid = streak.syncId.takeIf { it.isNotBlank() }
+                                ?: CryptoManager.deterministicSyncId("streak", "$stype:${streak.name}")
+                            val existing = database.streakDao().getStreakBySyncId(sid)
+                            database.streakDao().upsert(
+                                streak.copy(
+                                    id = existing?.id ?: 0,
+                                    type = stype,
+                                    syncId = sid,
+                                    updatedAt = now,
+                                    deletedAt = null,
+                                    baseRevision = existing?.baseRevision ?: 0L,
+                                    isDirty = true
+                                )
+                            )
+                        }
+
+                        backup.lists?.forEach { list ->
+                            val title = list.name.trim().ifEmpty { "Sem título" }
+                            val sid = list.syncId.takeIf { it.isNotBlank() }
+                                ?: CryptoManager.deterministicSyncId("list", "$title:${list.orderIndex}")
+                            val existing = database.myListDao().getListBySyncId(sid)
+                            database.myListDao().upsert(
+                                list.copy(
+                                    id = existing?.id ?: 0,
+                                    name = title,
+                                    syncId = sid,
+                                    updatedAt = now,
+                                    deletedAt = null,
+                                    baseRevision = existing?.baseRevision ?: 0L,
+                                    isDirty = true
+                                )
+                            )
+                        }
+
+                        backup.diaryEntries?.forEach { entry ->
+                            val dateIso = DateHelper.toLocalDate(entry.dateMillis).toString()
+                            val sid = entry.syncId.takeIf { it.isNotBlank() }
+                                ?: CryptoManager.deterministicSyncId("diary", dateIso)
+                            val existing = database.diaryDao().getEntryByDateIncludingDeleted(entry.dateMillis)
+                            database.diaryDao().upsert(
+                                entry.copy(
+                                    syncId = sid,
+                                    updatedAt = now,
+                                    deletedAt = null,
+                                    baseRevision = existing?.baseRevision ?: 0L,
+                                    isDirty = true
+                                )
+                            )
+                        }
                     }
 
-                    // --- A CURA DA AMNÉSIA: 2. RECONSTRUIR OS ALARMES NO ANDROID ---
+                    // 2. RECONSTRUIR OS ALARMES NO ANDROID USANDO OS IDs REAIS DA BD
                     val alarmManager = requireContext().getSystemService(android.content.Context.ALARM_SERVICE) as android.app.AlarmManager
 
-                    // Reagendar Tarefas
-                    backup.tasks?.forEach { task ->
+                    database.taskDao().getAllTasksSync().forEach { task ->
                         val safeDueDate = task.dueDate
-
                         if (!task.isCompleted && !task.isArchived && safeDueDate != null && safeDueDate > System.currentTimeMillis()) {
                             val intent = Intent(requireContext(), pt.ipt.mystreaks.services.TaskAlarmReceiver::class.java).apply {
+                                putExtra("TASK_ID", task.id)
                                 putExtra("TASK_NAME", task.name)
                             }
                             val pendingIntent = android.app.PendingIntent.getBroadcast(
                                 requireContext(), task.id, intent, android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
                             )
                             try {
-                                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                                     alarmManager.setExactAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, safeDueDate, pendingIntent)
                                 } else {
                                     alarmManager.setExact(android.app.AlarmManager.RTC_WAKEUP, safeDueDate, pendingIntent)
@@ -127,11 +218,9 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                         }
                     }
 
-                    // Reagendar Streaks
-                    backup.streaks?.forEach { streak ->
+                    database.streakDao().getAllStreaksSync().forEach { streak ->
                         val safeHour = streak.remindHour
                         val safeMinute = streak.remindMinute
-
                         if (!streak.isArchived && safeHour != null && safeMinute != null) {
                             val intent = Intent(requireContext(), pt.ipt.mystreaks.services.StreakAlarmReceiver::class.java).apply {
                                 putExtra("STREAK_ID", streak.id)
@@ -148,7 +237,7 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                             }
 
                             try {
-                                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                                     alarmManager.setExactAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, cal.timeInMillis, pendingIntent)
                                 } else {
                                     alarmManager.setExact(android.app.AlarmManager.RTC_WAKEUP, cal.timeInMillis, pendingIntent)
@@ -158,7 +247,6 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                             }
                         }
                     }
-                    // --------------------------------------------------------------
 
                     withContext(Dispatchers.Main) {
                         pt.ipt.mystreaks.widget.DiaryWidgetProvider.triggerUpdate(requireContext())
@@ -214,6 +302,8 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                 }.show()
         }
 
+        setupSyncSection()
+
         // Tooltips informativos nos botões das Definições
         binding.btnDarkMode.setInfoTooltip(R.string.tooltip_dark_mode)
         binding.switchDarkMode.setInfoTooltip(R.string.tooltip_dark_mode)
@@ -224,6 +314,503 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
         binding.btnManageTagsStreaks.setInfoTooltip(R.string.tooltip_manage_tags)
         binding.btnManageTagsTasks.setInfoTooltip(R.string.tooltip_manage_tags)
         binding.btnManageTagsLists.setInfoTooltip(R.string.tooltip_manage_tags)
+    }
+
+    private fun setupSyncSection() {
+        val store = syncManager.store
+        binding.etSyncServerUrl.setText(store.getServerUrl())
+        binding.etGoogleClientId.setText(store.getGoogleClientId())
+
+        refreshSyncUI()
+
+        database.syncConflictDao().getUnresolvedCountFlow().asLiveData().observe(viewLifecycleOwner) { count ->
+            val pending = count ?: 0
+            if (pending > 0) {
+                binding.btnResolveConflicts.visibility = View.VISIBLE
+                binding.btnResolveConflicts.text = getString(R.string.sync_resolve_conflicts, pending)
+            } else {
+                binding.btnResolveConflicts.visibility = View.GONE
+            }
+        }
+
+        binding.btnGoogleSignIn.setOnClickListener {
+            startGoogleSignIn()
+        }
+
+        binding.btnToggleAdvancedOAuth.setOnClickListener {
+            val isVis = binding.tilGoogleClientId.visibility == View.VISIBLE
+            binding.tilGoogleClientId.visibility = if (isVis) View.GONE else View.VISIBLE
+        }
+
+        binding.btnUnlockVault.setOnClickListener {
+            showUnlockVaultDialog()
+        }
+
+        binding.btnSyncNow.setOnClickListener {
+            val url = binding.etSyncServerUrl.text?.toString()?.trim().orEmpty()
+            if (url.isNotBlank()) store.saveServerUrl(url)
+            performSyncNow()
+        }
+
+        binding.btnResolveConflicts.setOnClickListener {
+            openConflictsDialog()
+        }
+
+        binding.btnServerBackups.setOnClickListener {
+            val url = binding.etSyncServerUrl.text?.toString()?.trim().orEmpty()
+            if (url.isNotBlank()) store.saveServerUrl(url)
+            showServerBackupsDialog()
+        }
+
+        binding.btnLockVault.setOnClickListener {
+            store.lockVault()
+            SyncManager.cancelPeriodicSync(requireContext())
+            refreshSyncUI()
+            Toast.makeText(requireContext(), "Cofre bloqueado.", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnLogoutSync.setOnClickListener {
+            viewLifecycleOwner.lifecycleScope.launch {
+                withContext(Dispatchers.IO) { syncManager.logoutFromServer() }
+                SyncManager.cancelPeriodicSync(requireContext())
+                refreshSyncUI()
+                Toast.makeText(requireContext(), "Conta desligada.", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        binding.btnChangeMasterPw.setOnClickListener {
+            showChangeMasterPasswordDialog()
+        }
+
+        binding.btnSyncDevices.setOnClickListener {
+            showDevicesDialog()
+        }
+    }
+
+    private fun refreshSyncUI() {
+        if (_binding == null) return
+        val store = syncManager.store
+        val authed = store.isAuthenticated()
+        val unlocked = store.isVaultUnlocked()
+
+        if (!authed) {
+            binding.tvSyncStatus.text = "Desligado — configura o URL Tailscale e entra com Google"
+            binding.btnGoogleSignIn.visibility = View.VISIBLE
+            binding.btnToggleAdvancedOAuth.visibility = View.VISIBLE
+            binding.layoutSyncAuthedActions.visibility = View.GONE
+        } else {
+            val email = store.getEmail() ?: "Google"
+            val rev = store.getLastRevision()
+            val vaultState = if (unlocked) "Cofre desbloqueado" else "Cofre bloqueado"
+            val tlsWarn = if (store.getServerUrl().startsWith("http://")) " (HTTP)" else ""
+            binding.tvSyncStatus.text = "$email • rev $rev • $vaultState$tlsWarn"
+            binding.btnGoogleSignIn.visibility = View.GONE
+            binding.tilGoogleClientId.visibility = View.GONE
+            binding.btnToggleAdvancedOAuth.visibility = View.GONE
+            binding.layoutSyncAuthedActions.visibility = View.VISIBLE
+            binding.btnUnlockVault.visibility = if (unlocked) View.GONE else View.VISIBLE
+            binding.btnSyncNow.visibility = if (unlocked) View.VISIBLE else View.GONE
+            binding.btnLockVault.visibility = if (unlocked) View.VISIBLE else View.GONE
+            binding.btnChangeMasterPw.visibility = if (unlocked) View.VISIBLE else View.GONE
+        }
+    }
+
+    private fun startGoogleSignIn() {
+        val serverUrl = binding.etSyncServerUrl.text?.toString()?.trim().orEmpty()
+        val manualClientId = if (binding.tilGoogleClientId.visibility == View.VISIBLE) {
+            binding.etGoogleClientId.text?.toString()?.trim()
+        } else {
+            null
+        }
+        if (serverUrl.isBlank()) {
+            Toast.makeText(requireContext(), "Introduz o URL do servidor Tailscale.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (serverUrl.startsWith("http://")) {
+            Toast.makeText(requireContext(), "Dica: usa https:// (tailscale serve) para maior segurança.", Toast.LENGTH_SHORT).show()
+        }
+
+        syncManager.store.saveServerUrl(serverUrl)
+        binding.btnGoogleSignIn.isEnabled = false
+
+        viewLifecycleOwner.lifecycleScope.launch {
+            try {
+                val clientId = withContext(Dispatchers.IO) {
+                    syncManager.resolveGoogleClientId(serverUrl, manualClientId)
+                }
+                val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+                val keyBundleState = try {
+                    val idToken = requestGoogleIdToken(clientId)
+                    withContext(Dispatchers.IO) {
+                        syncManager.authenticateWithGoogle(serverUrl, idToken, deviceName)
+                    }
+                } catch (credErr: GetCredentialException) {
+                    if (credErr is GetCredentialCancellationException) throw credErr
+                    // Fallback via Browser Loopback PKCE (para dispositivos sem Google Play Services)
+                    val pkce = pt.ipt.mystreaks.sync.LoopbackOAuthHelper.authorizeViaBrowser(requireContext(), clientId)
+                    withContext(Dispatchers.IO) {
+                        syncManager.authenticateWithGoogleCode(
+                            serverUrl = serverUrl,
+                            code = pkce.code,
+                            codeVerifier = pkce.codeVerifier,
+                            redirectUri = pkce.redirectUri,
+                            deviceName = deviceName
+                        )
+                    }
+                }
+                refreshSyncUI()
+                when (keyBundleState) {
+                    is KeyBundleCheckResult.ExistingVault -> showUnlockVaultDialog()
+                    KeyBundleCheckResult.NoVaultOnServer -> showCreateVaultDialog()
+                }
+            } catch (e: GetCredentialCancellationException) {
+                Toast.makeText(requireContext(), "Login cancelado.", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                Toast.makeText(requireContext(), "Erro: ${e.message}", Toast.LENGTH_LONG).show()
+            } finally {
+                if (_binding != null) binding.btnGoogleSignIn.isEnabled = true
+            }
+        }
+    }
+
+    private suspend fun requestGoogleIdToken(webClientId: String): String {
+        val credentialManager = CredentialManager.create(requireContext())
+        val googleIdOption = GetGoogleIdOption.Builder()
+            .setFilterByAuthorizedAccounts(false)
+            .setServerClientId(webClientId)
+            .setAutoSelectEnabled(false)
+            .build()
+
+        val request = GetCredentialRequest.Builder()
+            .addCredentialOption(googleIdOption)
+            .build()
+
+        val result = try {
+            credentialManager.getCredential(requireActivity(), request)
+        } catch (e: NoCredentialException) {
+            val signInOption = GetSignInWithGoogleOption.Builder(webClientId).build()
+            val fallbackReq = GetCredentialRequest.Builder()
+                .addCredentialOption(signInOption)
+                .build()
+            credentialManager.getCredential(requireActivity(), fallbackReq)
+        }
+
+        val credential = result.credential
+        if (credential is CustomCredential &&
+            credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+        ) {
+            return GoogleIdTokenCredential.createFrom(credential.data).idToken
+        }
+        throw IllegalStateException("Credencial Google inesperada.")
+    }
+
+    private fun showUnlockVaultDialog() {
+        val ctx = requireContext()
+        val container = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 24, 48, 8)
+        }
+        val etSecret = EditText(ctx).apply {
+            hint = "Master Password"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val cbRecovery = CheckBox(ctx).apply {
+            text = "Usar Recovery Key em vez da Master Password"
+        }
+        val etNewPw = EditText(ctx).apply {
+            hint = "Nova Master Password (opcional, 8+ chars)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            visibility = View.GONE
+        }
+        cbRecovery.setOnCheckedChangeListener { _, isChecked ->
+            etSecret.hint = if (isChecked) "Recovery Key (XXXX-XXXX-...)" else "Master Password"
+            etSecret.inputType = if (isChecked) {
+                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+            } else {
+                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            }
+            etNewPw.visibility = if (isChecked) View.VISIBLE else View.GONE
+        }
+
+        container.addView(etSecret)
+        container.addView(cbRecovery)
+        container.addView(etNewPw)
+
+        MaterialAlertDialogBuilder(ctx)
+            .setTitle("Desbloquear Cofre E2EE")
+            .setMessage("Introduz a mesma Master Password (ou Recovery Key) usada na app Desktop para obter a DEK.")
+            .setView(container)
+            .setPositiveButton("Desbloquear") { _, _ ->
+                val secret = etSecret.text.toString()
+                val useRecovery = cbRecovery.isChecked
+                val newPw = etNewPw.text.toString().takeIf { useRecovery && it.isNotBlank() }
+
+                viewLifecycleOwner.lifecycleScope.launch {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            if (useRecovery) {
+                                syncManager.unlockWithRecoveryKey(secret, newPw)
+                            } else {
+                                syncManager.unlockWithMasterPassword(secret)
+                            }
+                        }
+                        refreshSyncUI()
+                        Toast.makeText(ctx, "Cofre desbloqueado! A sincronizar...", Toast.LENGTH_SHORT).show()
+                        performSyncNow()
+                    } catch (e: Exception) {
+                        Toast.makeText(ctx, "Erro: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun showCreateVaultDialog() {
+        val ctx = requireContext()
+        val container = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 24, 48, 8)
+        }
+        val etPw = EditText(ctx).apply {
+            hint = "Master Password (mínimo 8 caracteres)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val etConfirm = EditText(ctx).apply {
+            hint = "Confirmar Master Password"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        container.addView(etPw)
+        container.addView(etConfirm)
+
+        MaterialAlertDialogBuilder(ctx)
+            .setTitle("Criar Cofre E2EE")
+            .setMessage("Ainda não existe cofre no servidor para esta conta. Cria a tua Master Password Zero-Knowledge.")
+            .setView(container)
+            .setPositiveButton("Criar") { _, _ ->
+                val pw = etPw.text.toString()
+                val confirm = etConfirm.text.toString()
+                if (pw.length < 8) {
+                    Toast.makeText(ctx, "A password deve ter pelo menos 8 caracteres.", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                if (pw != confirm) {
+                    Toast.makeText(ctx, "As passwords não coincidem.", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                viewLifecycleOwner.lifecycleScope.launch {
+                    try {
+                        val rk = withContext(Dispatchers.IO) {
+                            syncManager.setupNewVault(pw)
+                        }
+                        refreshSyncUI()
+                        MaterialAlertDialogBuilder(ctx)
+                            .setTitle("Guarda a tua Recovery Key")
+                            .setMessage("Se perderes a Master Password, esta chave é a única forma de recuperar os teus dados:\n\n$rk")
+                            .setPositiveButton("Já guardei") { _, _ -> performSyncNow() }
+                            .setCancelable(false)
+                            .show()
+                    } catch (e: Exception) {
+                        Toast.makeText(ctx, "Erro: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun performSyncNow() {
+        if (_binding != null) binding.btnSyncNow.isEnabled = false
+        viewLifecycleOwner.lifecycleScope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) { syncManager.syncNow() }
+                refreshSyncUI()
+                Toast.makeText(
+                    requireContext(),
+                    "Sync: ${res.pushed} enviados, ${res.pulled} recebidos, ${res.conflictsCreated} conflito(s).",
+                    Toast.LENGTH_LONG
+                ).show()
+                if (res.conflictsCreated > 0) {
+                    openConflictsDialog()
+                }
+            } catch (e: Exception) {
+                Toast.makeText(requireContext(), "Erro no sync: ${e.message}", Toast.LENGTH_LONG).show()
+            } finally {
+                if (_binding != null) binding.btnSyncNow.isEnabled = true
+            }
+        }
+    }
+
+    private fun openConflictsDialog() {
+        viewLifecycleOwner.lifecycleScope.launch {
+            val conflicts = withContext(Dispatchers.IO) {
+                database.syncConflictDao().getUnresolvedConflictsSync()
+            }
+            if (conflicts.isEmpty()) {
+                Toast.makeText(requireContext(), "Sem conflitos pendentes.", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            SyncConflictsDialog.show(requireContext(), conflicts) { accepted, rejected, merged ->
+                viewLifecycleOwner.lifecycleScope.launch {
+                    withContext(Dispatchers.IO) {
+                        syncManager.resolveConflicts(accepted, rejected, merged)
+                    }
+                    Toast.makeText(requireContext(), "Conflitos resolvidos!", Toast.LENGTH_SHORT).show()
+                    if (rejected.isNotEmpty() || merged.isNotEmpty()) {
+                        performSyncNow()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showChangeMasterPasswordDialog() {
+        val ctx = requireContext()
+        val container = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 24, 48, 8)
+        }
+        val etCurrent = EditText(ctx).apply {
+            hint = "Master Password atual"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val etNew = EditText(ctx).apply {
+            hint = "Nova Master Password (8+ chars)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val etConfirm = EditText(ctx).apply {
+            hint = "Confirmar nova password"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        container.addView(etCurrent)
+        container.addView(etNew)
+        container.addView(etConfirm)
+
+        MaterialAlertDialogBuilder(ctx)
+            .setTitle("Alterar Master Password")
+            .setView(container)
+            .setPositiveButton("Atualizar") { _, _ ->
+                val cur = etCurrent.text.toString()
+                val nw = etNew.text.toString()
+                val conf = etConfirm.text.toString()
+                if (nw.length < 8) {
+                    Toast.makeText(ctx, "A nova password deve ter pelo menos 8 caracteres.", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                if (nw != conf) {
+                    Toast.makeText(ctx, "As passwords não coincidem.", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                viewLifecycleOwner.lifecycleScope.launch {
+                    try {
+                        withContext(Dispatchers.IO) { syncManager.changeMasterPassword(cur, nw) }
+                        Toast.makeText(ctx, "Master Password atualizada!", Toast.LENGTH_SHORT).show()
+                    } catch (e: Exception) {
+                        Toast.makeText(ctx, "Erro: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun showDevicesDialog() {
+        viewLifecycleOwner.lifecycleScope.launch {
+            try {
+                val devices = withContext(Dispatchers.IO) { syncManager.getDevices() }
+                if (devices.isEmpty()) {
+                    Toast.makeText(requireContext(), "Sem dispositivos ativos.", Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                val dateFmt = java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", java.util.Locale.getDefault())
+                val labels = devices.map { d ->
+                    "${d.deviceName} (${dateFmt.format(java.util.Date(d.createdAt))})"
+                }.toTypedArray()
+
+                MaterialAlertDialogBuilder(requireContext())
+                    .setTitle("Dispositivos Ligados (toca para revogar)")
+                    .setItems(labels) { _, idx ->
+                        val chosen = devices[idx]
+                        MaterialAlertDialogBuilder(requireContext())
+                            .setTitle("Revogar ${chosen.deviceName}?")
+                            .setMessage("Este dispositivo terá de voltar a iniciar sessão.")
+                            .setPositiveButton("Revogar") { _, _ ->
+                                viewLifecycleOwner.lifecycleScope.launch {
+                                    try {
+                                        withContext(Dispatchers.IO) { syncManager.revokeDevice(chosen.id) }
+                                        Toast.makeText(requireContext(), "Dispositivo revogado.", Toast.LENGTH_SHORT).show()
+                                    } catch (e: Exception) {
+                                        Toast.makeText(requireContext(), "Erro: ${e.message}", Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            }
+                            .setNegativeButton(R.string.cancel, null)
+                            .show()
+                    }
+                    .setNegativeButton(R.string.ok, null)
+                    .show()
+            } catch (e: Exception) {
+                Toast.makeText(requireContext(), "Erro: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun showServerBackupsDialog() {
+        viewLifecycleOwner.lifecycleScope.launch {
+            try {
+                val slots = withContext(Dispatchers.IO) { syncManager.getBackupStatus() }
+                val validSlots = slots.filter { it.exists && it.sha256Valid }
+                val items = slots.map { s ->
+                    val state = when {
+                        !s.exists -> "Vazio"
+                        s.sha256Valid -> "SHA-256 OK (${(s.sizeBytes / 1024).coerceAtLeast(1)} KB) — tocar p/ restaurar"
+                        else -> "SHA-256 Inválido"
+                    }
+                    "Backup #${s.slot}: $state"
+                }.toTypedArray()
+
+                MaterialAlertDialogBuilder(requireContext())
+                    .setTitle("Backups no Servidor CasaOS")
+                    .setItems(items) { _, idx ->
+                        val slot = slots.getOrNull(idx) ?: return@setItems
+                        if (!slot.exists || !slot.sha256Valid || !syncManager.store.isVaultUnlocked()) {
+                            Toast.makeText(requireContext(), "Slot indisponível ou cofre bloqueado.", Toast.LENGTH_SHORT).show()
+                            return@setItems
+                        }
+                        MaterialAlertDialogBuilder(requireContext())
+                            .setTitle("Restaurar Backup #${slot.slot}?")
+                            .setMessage("Isto irá restaurar os registos encriptados deste backup para o teu telemóvel.")
+                            .setPositiveButton("Restaurar") { _, _ ->
+                                viewLifecycleOwner.lifecycleScope.launch {
+                                    try {
+                                        val count = withContext(Dispatchers.IO) {
+                                            syncManager.restoreFromServerBackupSlot(slot.slot)
+                                        }
+                                        Toast.makeText(requireContext(), "$count registo(s) restaurado(s)!", Toast.LENGTH_LONG).show()
+                                    } catch (e: Exception) {
+                                        Toast.makeText(requireContext(), "Erro: ${e.message}", Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            }
+                            .setNegativeButton(R.string.cancel, null)
+                            .show()
+                    }
+                    .setPositiveButton(R.string.sync_backups_run) { _, _ ->
+                        viewLifecycleOwner.lifecycleScope.launch {
+                            try {
+                                withContext(Dispatchers.IO) { syncManager.triggerServerBackup() }
+                                Toast.makeText(requireContext(), "Backup rotativo SHA-256 executado!", Toast.LENGTH_SHORT).show()
+                            } catch (e: Exception) {
+                                Toast.makeText(requireContext(), "Erro: ${e.message}", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                    .setNegativeButton(R.string.ok, null)
+                    .show()
+            } catch (e: Exception) {
+                Toast.makeText(requireContext(), "Erro: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     private fun showLanguageSelectorDialog() {
@@ -247,7 +834,7 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
 
     private fun showManageTagsDialog(type: String) {
         val dialogView = layoutInflater.inflate(R.layout.dialog_manage_tags, null)
-        val title = when(type) {
+        val title = when (type) {
             "S" -> "Categorias de Streaks 🔥"
             "T" -> "Categorias de Tarefas 📝"
             else -> "Categorias de Listas 📋"
@@ -260,13 +847,11 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
         dialog.show()
 
         var editingTag: Tag? = null
-        var selectedColor = "#448AFF" // Cor default (Azul)
+        var selectedColor = "#448AFF"
 
         val et = dialogView.findViewById<EditText>(R.id.etNewTagName)
-
         val btn = dialogView.findViewById<MaterialButton>(R.id.btnSaveTag)
 
-        // --- LIGAR A TUA PALETA DE CORES ---
         val colorCustom = dialogView.findViewById<MaterialCardView>(R.id.colorCustom)
         val colorPink = dialogView.findViewById<MaterialCardView>(R.id.colorPink)
         val colorPurple = dialogView.findViewById<MaterialCardView>(R.id.colorPurple)
@@ -274,14 +859,12 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
         val colorGreen = dialogView.findViewById<MaterialCardView>(R.id.colorGreen)
         val colorOrange = dialogView.findViewById<MaterialCardView>(R.id.colorOrange)
 
-        // Cliques nas cores fixas
         colorPink.setOnClickListener { selectedColor = "#FF4081"; Toast.makeText(context, "Rosa", Toast.LENGTH_SHORT).show() }
         colorPurple.setOnClickListener { selectedColor = "#7C4DFF"; Toast.makeText(context, "Roxo", Toast.LENGTH_SHORT).show() }
         colorBlue.setOnClickListener { selectedColor = "#448AFF"; Toast.makeText(context, "Azul", Toast.LENGTH_SHORT).show() }
         colorGreen.setOnClickListener { selectedColor = "#4CAF50"; Toast.makeText(context, "Verde", Toast.LENGTH_SHORT).show() }
         colorOrange.setOnClickListener { selectedColor = "#FFAB40"; Toast.makeText(context, "Laranja", Toast.LENGTH_SHORT).show() }
 
-        // Clique no botão Lápis (Personalizada)
         colorCustom.setOnClickListener {
             val pickerDialogView = layoutInflater.inflate(R.layout.dialog_color_picker, null)
             val colorPicker = pickerDialogView.findViewById<HexagonColorPickerView>(R.id.hexagonPicker)
@@ -297,7 +880,6 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                 .setView(pickerDialogView)
                 .setPositiveButton("OK") { _, _ ->
                     selectedColor = colorPicker.currentColorHex
-                    // Pinta o fundo do botão do Lápis com a cor que escolheste para dar feedback!
                     colorCustom.setCardBackgroundColor(Color.parseColor(selectedColor))
                 }.show()
         }
@@ -311,7 +893,6 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                 editingTag = tag
                 et.setText(tag.name)
                 selectedColor = tag.color
-                // Se estiver a editar, pintar a bolinha do lápis com a cor da tag
                 colorCustom.setCardBackgroundColor(Color.parseColor(selectedColor))
                 btn.text = "Atualizar"
             }
@@ -325,21 +906,22 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
         btn.setOnClickListener {
             val name = et.text.toString().trim()
             if (name.isNotEmpty()) {
-                tagViewModel.insert(
-                    Tag(
-                        id = editingTag?.id ?: 0,
-                        name = name,
-                        color = selectedColor,
-                        type = type
-                    )
+                val updatedTag = editingTag?.copy(
+                    name = name,
+                    color = selectedColor,
+                    type = type
+                ) ?: Tag(
+                    name = name,
+                    color = selectedColor,
+                    type = type
                 )
+                tagViewModel.insert(updatedTag)
                 et.text.clear()
                 editingTag = null
                 btn.text = "Guardar"
 
-                // Reset à cor
                 selectedColor = "#448AFF"
-                colorCustom.setCardBackgroundColor(Color.parseColor("#E0E0E0")) // Volta ao cinza
+                colorCustom.setCardBackgroundColor(Color.parseColor("#E0E0E0"))
             }
         }
     }

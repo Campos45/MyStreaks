@@ -153,4 +153,33 @@
     <string name="list_delete_confirm_msg">Tens a certeza de que desejas eliminar esta lista permanentemente?</string>
     <string name="tooltip_pin">Fixar ou desfixar no topo</string>
     <string name="tooltip_color">Mudar a cor de fundo da lista</string>
+
+    <!-- E2EE Sync -->
+    <string name="sync_section_title">Sincronização E2EE (Tailscale)</string>
+    <string name="sync_server_url_hint">URL Tailscale (ex: http://100.x.y.z:8443)</string>
+    <string name="sync_google_client_id_hint">Google Web Client ID (opcional)</string>
+    <string name="sync_advanced_oauth">Avançado (Client ID opcional)</string>
+    <string name="sync_sign_in_google">Entrar com Google</string>
+    <string name="sync_now">Sincronizar Agora</string>
+    <string name="sync_unlock_vault">Desbloquear Cofre</string>
+    <string name="sync_lock_vault">Bloquear Cofre</string>
+    <string name="sync_logout">Desligar</string>
+    <string name="sync_backups_btn">Backups Servidor</string>
+    <string name="sync_backups_run">Forçar Backup</string>
+    <string name="sync_resolve_conflicts">Resolver Conflitos (%1$d)</string>
+    <string name="sync_conflicts_title">Conflitos de Sincronização (%1$d)</string>
+    <string name="sync_conflicts_subtitle">Marca as alterações remotas que queres aceitar. As desmarcadas mantêm a versão deste telemóvel.</string>
+    <string name="sync_conflicts_select_all">Selecionar todas as alterações (%1$d/%2$d)</string>
+    <string name="sync_conflict_action_remote">Ação: Aceitar alteração remota</string>
+    <string name="sync_conflict_action_local">Ação: Manter versão local</string>
+    <string name="sync_conflict_local_label">Versão Local (Telemóvel)</string>
+    <string name="sync_conflict_remote_label">Versão Remota (Servidor)</string>
+    <string name="sync_conflicts_apply">Aplicar Escolhas</string>
+    <string name="sync_conflicts_later">Decidir depois</string>
+    <string name="sync_conflicts_notif_title">Conflitos de Sincronização</string>
+    <string name="sync_conflicts_notif_body">%1$d alteração(ões) precisam da tua escolha manual.</string>
+    <string name="sync_conflict_merge_streak">Juntar datas concluídas de ambos os dispositivos</string>
+    <string name="sync_conflict_action_merge">Ação: Unir histórico de dias (sem perdas)</string>
+    <string name="sync_change_master_pw">Alterar Master Password</string>
+    <string name="sync_devices_btn">Dispositivos</string>
 </resources>

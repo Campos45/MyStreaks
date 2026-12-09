@@ -105,7 +105,7 @@ class TasksFragment : Fragment(R.layout.fragment_tasks) {
                 logViewModel.registrarAcao("TAREFA", "Eliminou '${task.name}'")
                 Snackbar.make(binding.root, "Tarefa eliminada 🗑️", Snackbar.LENGTH_LONG)
                     .setAction(getString(R.string.undo)) {
-                        viewModel.insert(task)
+                        viewModel.restore(task)
                         if (task.dueDate != null && !task.isCompleted && !task.isArchived) {
                             scheduleTaskAlarm(task.id, task.name, task.dueDate)
                         }

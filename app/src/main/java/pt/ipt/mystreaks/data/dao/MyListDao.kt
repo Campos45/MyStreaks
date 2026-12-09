@@ -12,19 +12,20 @@ import pt.ipt.mystreaks.data.model.MyList
 @Dao
 interface MyListDao {
 
-    @Query("SELECT * FROM lists_table")
+    @Query("SELECT * FROM lists_table WHERE deletedAt IS NULL")
     fun getAllListsSync(): List<MyList>
 
-    // Traz as listas normais (Afixadas primeiro, depois pela ordem de criação/arrasto)
-    @Query("SELECT * FROM lists_table WHERE isArchived = 0 ORDER BY isPinned DESC, orderIndex ASC")
+    @Query("SELECT * FROM lists_table WHERE isArchived = 0 AND deletedAt IS NULL ORDER BY isPinned DESC, orderIndex ASC")
     fun getActiveLists(): Flow<List<MyList>>
 
-    // Traz as listas arquivadas
-    @Query("SELECT * FROM lists_table WHERE isArchived = 1 ORDER BY orderIndex ASC")
+    @Query("SELECT * FROM lists_table WHERE isArchived = 1 AND deletedAt IS NULL ORDER BY orderIndex ASC")
     fun getArchivedLists(): Flow<List<MyList>>
 
-    @Insert(onConflict = OnConflictStrategy.Companion.REPLACE)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(myList: MyList)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(myList: MyList)
 
     @Update
     suspend fun update(myList: MyList)
@@ -32,6 +33,19 @@ interface MyListDao {
     @Delete
     suspend fun delete(myList: MyList)
 
+    @Query("UPDATE lists_table SET deletedAt = :now, updatedAt = :now, isDirty = 1 WHERE id = :id")
+    suspend fun softDelete(id: Int, now: Long)
 
+    // Sync queries
+    @Query("SELECT * FROM lists_table WHERE isDirty = 1")
+    suspend fun getDirtyLists(): List<MyList>
 
+    @Query("SELECT * FROM lists_table WHERE syncId = :syncId LIMIT 1")
+    suspend fun getListBySyncId(syncId: String): MyList?
+
+    @Query("UPDATE lists_table SET baseRevision = :rev, isDirty = 0 WHERE syncId = :syncId AND updatedAt = :expectedUpdatedAt")
+    suspend fun markSynced(syncId: String, rev: Long, expectedUpdatedAt: Long)
+
+    @Query("UPDATE lists_table SET baseRevision = :rev, isDirty = 1 WHERE syncId = :syncId")
+    suspend fun updateBaseRevisionAndDirty(syncId: String, rev: Long)
 }

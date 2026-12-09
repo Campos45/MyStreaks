@@ -10,16 +10,34 @@ import pt.ipt.mystreaks.data.model.Tag
 
 @Dao
 interface TagDao {
-    @Query("SELECT * FROM tags")
+    @Query("SELECT * FROM tags WHERE deletedAt IS NULL")
     fun getAllTagsSyncList(): List<Tag>
 
-    // Mudámos de tags_table para tags
-    @Query("SELECT * FROM tags ORDER BY name ASC")
+    @Query("SELECT * FROM tags WHERE deletedAt IS NULL ORDER BY name ASC")
     fun getAllTags(): Flow<List<Tag>>
 
-    @Insert(onConflict = OnConflictStrategy.Companion.REPLACE)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(tag: Tag)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(tag: Tag)
 
     @Delete
     suspend fun delete(tag: Tag)
+
+    @Query("UPDATE tags SET deletedAt = :now, updatedAt = :now, isDirty = 1 WHERE id = :id")
+    suspend fun softDelete(id: Int, now: Long)
+
+    // Sync queries
+    @Query("SELECT * FROM tags WHERE isDirty = 1")
+    suspend fun getDirtyTags(): List<Tag>
+
+    @Query("SELECT * FROM tags WHERE syncId = :syncId LIMIT 1")
+    suspend fun getTagBySyncId(syncId: String): Tag?
+
+    @Query("UPDATE tags SET baseRevision = :rev, isDirty = 0 WHERE syncId = :syncId AND updatedAt = :expectedUpdatedAt")
+    suspend fun markSynced(syncId: String, rev: Long, expectedUpdatedAt: Long)
+
+    @Query("UPDATE tags SET baseRevision = :rev, isDirty = 1 WHERE syncId = :syncId")
+    suspend fun updateBaseRevisionAndDirty(syncId: String, rev: Long)
 }

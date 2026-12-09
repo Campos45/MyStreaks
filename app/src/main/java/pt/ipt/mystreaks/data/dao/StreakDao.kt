@@ -11,8 +11,11 @@ import pt.ipt.mystreaks.data.model.Streak
 
 @Dao
 interface StreakDao {
-    @Insert(onConflict = OnConflictStrategy.Companion.IGNORE)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insert(streak: Streak): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(streak: Streak): Long
 
     @Update
     suspend fun update(streak: Streak)
@@ -20,31 +23,40 @@ interface StreakDao {
     @Delete
     suspend fun delete(streak: Streak)
 
-    // NOVO: Vai buscar apenas as atividades ativas (isArchived = 0)
-    @Query("SELECT * FROM streaks_table WHERE isArchived = 0 ORDER BY orderIndex ASC, id ASC")
+    @Query("UPDATE streaks_table SET deletedAt = :now, updatedAt = :now, isDirty = 1 WHERE id = :id")
+    suspend fun softDelete(id: Int, now: Long)
+
+    @Query("SELECT * FROM streaks_table WHERE isArchived = 0 AND deletedAt IS NULL ORDER BY orderIndex ASC, id ASC")
     fun getActiveStreaks(): Flow<List<Streak>>
 
-    // NOVO: Vai buscar apenas o arquivo (isArchived = 1)
-    @Query("SELECT * FROM streaks_table WHERE isArchived = 1 ORDER BY id ASC")
+    @Query("SELECT * FROM streaks_table WHERE isArchived = 1 AND deletedAt IS NULL ORDER BY id ASC")
     fun getArchivedStreaks(): Flow<List<Streak>>
 
-    // Para o motor de tempo (só afeta as ativas)
-    @Query("SELECT * FROM streaks_table WHERE isArchived = 0")
+    @Query("SELECT * FROM streaks_table WHERE isArchived = 0 AND deletedAt IS NULL")
     suspend fun getActiveStreaksList(): List<Streak>
 
     @Update
     suspend fun updateAll(streaks: List<Streak>)
 
-    // Adiciona esta linha no teu StreakDao
-    @Query("SELECT * FROM streaks_table WHERE id = :id")
+    @Query("SELECT * FROM streaks_table WHERE id = :id AND deletedAt IS NULL")
     suspend fun getStreakById(id: Int): Streak?
 
-    @Query("SELECT * FROM streaks_table")
+    @Query("SELECT * FROM streaks_table WHERE deletedAt IS NULL")
     suspend fun getAllStreaksSync(): List<Streak>
 
-    // NOVO: Puxar todas as tags únicas que existem
-    @Query("SELECT DISTINCT tag FROM streaks_table WHERE tag IS NOT NULL AND tag != ''")
+    @Query("SELECT DISTINCT tag FROM streaks_table WHERE tag IS NOT NULL AND tag != '' AND deletedAt IS NULL")
     suspend fun getAllTagsSync(): List<String>
 
+    // Sync queries
+    @Query("SELECT * FROM streaks_table WHERE isDirty = 1")
+    suspend fun getDirtyStreaks(): List<Streak>
 
+    @Query("SELECT * FROM streaks_table WHERE syncId = :syncId LIMIT 1")
+    suspend fun getStreakBySyncId(syncId: String): Streak?
+
+    @Query("UPDATE streaks_table SET baseRevision = :rev, isDirty = 0 WHERE syncId = :syncId AND updatedAt = :expectedUpdatedAt")
+    suspend fun markSynced(syncId: String, rev: Long, expectedUpdatedAt: Long)
+
+    @Query("UPDATE streaks_table SET baseRevision = :rev, isDirty = 1 WHERE syncId = :syncId")
+    suspend fun updateBaseRevisionAndDirty(syncId: String, rev: Long)
 }

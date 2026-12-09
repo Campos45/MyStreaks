@@ -64,8 +64,13 @@ class DiaryFragment : Fragment(R.layout.fragment_diary) {
     private var currentMonth: YearMonth = YearMonth.now()
     private var selectedDate: LocalDate = LocalDate.now()
     private var lastLoadedContent: String = ""
+    private var selectedMood: String? = null
+    private var lastLoadedMood: String? = null
     private var cachedNotesDates: Set<LocalDate> = emptySet()
     private var cachedTasksDates: Set<LocalDate> = emptySet()
+
+    private val moodOptions = listOf("😄", "🙂", "😐", "😔", "😤", "😴")
+    private val moodViews = mutableListOf<android.widget.TextView>()
 
     private lateinit var calendarAdapter: DiaryCalendarAdapter
     private lateinit var taskAdapter: TaskAdapter
@@ -75,10 +80,41 @@ class DiaryFragment : Fragment(R.layout.fragment_diary) {
         _binding = FragmentDiaryBinding.bind(view)
 
         setupCalendar()
+        setupMoodPicker()
         setupTasksList()
         setupListeners()
         setupObservers()
         setupTooltips()
+    }
+
+    private fun setupMoodPicker() {
+        binding.layoutMoodButtons.removeAllViews()
+        moodViews.clear()
+        val dp = resources.displayMetrics.density
+        for (emoji in moodOptions) {
+            val tv = android.widget.TextView(requireContext()).apply {
+                text = emoji
+                textSize = 20f
+                setPadding((8 * dp).toInt(), (4 * dp).toInt(), (8 * dp).toInt(), (4 * dp).toInt())
+                tag = emoji
+                setOnClickListener {
+                    selectedMood = if (selectedMood == emoji) null else emoji
+                    updateMoodSelectionUI()
+                }
+            }
+            moodViews.add(tv)
+            binding.layoutMoodButtons.addView(tv)
+        }
+        updateMoodSelectionUI()
+    }
+
+    private fun updateMoodSelectionUI() {
+        val selectedBg = androidx.core.content.ContextCompat.getColor(requireContext(), R.color.primary)
+        for (tv in moodViews) {
+            val isSel = (tv.tag as? String) == selectedMood
+            tv.alpha = if (isSel || selectedMood == null) 1.0f else 0.45f
+            tv.setBackgroundColor(if (isSel) android.graphics.Color.argb(45, android.graphics.Color.red(selectedBg), android.graphics.Color.green(selectedBg), android.graphics.Color.blue(selectedBg)) else android.graphics.Color.TRANSPARENT)
+        }
     }
 
     private fun setupCalendar() {
@@ -123,9 +159,7 @@ class DiaryFragment : Fragment(R.layout.fragment_diary) {
                 pt.ipt.mystreaks.widget.DiaryWidgetProvider.triggerUpdate(requireContext())
                 Snackbar.make(binding.root, getString(R.string.delete), Snackbar.LENGTH_LONG)
                     .setAction(getString(R.string.undo)) {
-                        viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
-                            viewModel.insertTaskAndGetId(task)
-                        }
+                        viewModel.restoreTask(task)
                         pt.ipt.mystreaks.widget.DiaryWidgetProvider.triggerUpdate(requireContext())
                     }.show()
             },
@@ -171,8 +205,9 @@ class DiaryFragment : Fragment(R.layout.fragment_diary) {
 
         binding.btnSaveDiaryNote.setOnClickListener {
             val content = binding.etDiaryContent.text.toString()
-            viewModel.saveNote(selectedDate, content)
+            viewModel.saveNote(selectedDate, content, selectedMood)
             lastLoadedContent = content.trim()
+            lastLoadedMood = selectedMood
             DiaryAlarmReceiver.scheduleDailyReminder(requireContext())
             pt.ipt.mystreaks.widget.DiaryWidgetProvider.triggerUpdate(requireContext())
             Toast.makeText(requireContext(), R.string.diary_note_saved, Toast.LENGTH_SHORT).show()
@@ -188,6 +223,9 @@ class DiaryFragment : Fragment(R.layout.fragment_diary) {
         viewModel.currentDayEntry.observe(viewLifecycleOwner) { entry ->
             val text = entry?.content ?: ""
             lastLoadedContent = text
+            selectedMood = entry?.mood
+            lastLoadedMood = entry?.mood
+            updateMoodSelectionUI()
             if (binding.etDiaryContent.text.toString() != text) {
                 binding.etDiaryContent.setText(text)
             }
@@ -257,9 +295,10 @@ class DiaryFragment : Fragment(R.layout.fragment_diary) {
 
     private fun autoSaveCurrentNoteIfChanged() {
         val currentText = binding.etDiaryContent.text.toString().trim()
-        if (currentText != lastLoadedContent.trim()) {
-            viewModel.saveNote(selectedDate, currentText)
+        if (currentText != lastLoadedContent.trim() || selectedMood != lastLoadedMood) {
+            viewModel.saveNote(selectedDate, currentText, selectedMood)
             lastLoadedContent = currentText
+            lastLoadedMood = selectedMood
         }
     }
 

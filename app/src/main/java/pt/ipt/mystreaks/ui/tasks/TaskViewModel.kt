@@ -21,6 +21,7 @@ class TaskViewModel(private val repository: TaskRepository) : ViewModel() {
 
     fun update(task: Task) = viewModelScope.launch { repository.update(task) }
     fun delete(task: Task) = viewModelScope.launch { repository.delete(task) }
+    fun restore(task: Task) = viewModelScope.launch { repository.restore(task) }
 }
 
 class TaskViewModelFactory(private val repository: TaskRepository) : ViewModelProvider.Factory {

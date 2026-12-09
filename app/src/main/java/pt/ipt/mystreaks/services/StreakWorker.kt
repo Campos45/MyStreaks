@@ -51,7 +51,9 @@ class StreakWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                     count = dynamicStreak.count,
                     isCompleted = dynamicStreak.isCompleted,
                     history = newHistory,
-                    currentStartDate = newCurrentStartDate
+                    currentStartDate = newCurrentStartDate,
+                    updatedAt = if (isNowBroken) System.currentTimeMillis() else streak.updatedAt,
+                    isDirty = if (isNowBroken) true else streak.isDirty
                 )
             )
         }

@@ -3,19 +3,27 @@ package pt.ipt.mystreaks.data.repository
 import kotlinx.coroutines.flow.Flow
 import pt.ipt.mystreaks.data.dao.TagDao
 import pt.ipt.mystreaks.data.model.Tag
+import pt.ipt.mystreaks.sync.SyncManager
+import java.util.UUID
 
 class TagRepository(private val tagDao: TagDao) {
 
-    // Fica a "escutar" todas as tags em tempo real
     val allTags: Flow<List<Tag>> = tagDao.getAllTags()
 
-    // Envia uma tag nova para a base de dados
     suspend fun insert(tag: Tag) {
-        tagDao.insert(tag)
+        val now = System.currentTimeMillis()
+        val prepared = tag.copy(
+            syncId = tag.syncId.ifBlank { UUID.randomUUID().toString() },
+            updatedAt = now,
+            deletedAt = null,
+            isDirty = true
+        )
+        tagDao.insert(prepared)
+        SyncManager.notifyLocalMutation()
     }
 
-    // Apaga uma tag
     suspend fun delete(tag: Tag) {
-        tagDao.delete(tag)
+        tagDao.softDelete(tag.id, System.currentTimeMillis())
+        SyncManager.notifyLocalMutation()
     }
 }

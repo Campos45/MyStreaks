@@ -11,11 +11,14 @@ import pt.ipt.mystreaks.data.model.Task
 
 @Dao
 interface TaskDao {
-    @Insert(onConflict = OnConflictStrategy.Companion.IGNORE)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insert(task: Task): Long
 
-    @Insert(onConflict = OnConflictStrategy.Companion.IGNORE)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAll(tasks: List<Task>): List<Long>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(task: Task): Long
 
     @Update
     suspend fun update(task: Task)
@@ -23,23 +26,40 @@ interface TaskDao {
     @Delete
     suspend fun delete(task: Task)
 
-    // Tarefas por fazer
-    @Query("SELECT * FROM tasks_table WHERE isCompleted = 0 ORDER BY id DESC")
+    @Query("UPDATE tasks_table SET deletedAt = :now, updatedAt = :now, isDirty = 1 WHERE id = :id")
+    suspend fun softDelete(id: Int, now: Long)
+
+    @Query("UPDATE tasks_table SET deletedAt = NULL, updatedAt = :now, isDirty = 1 WHERE id = :id")
+    suspend fun restoreDeleted(id: Int, now: Long)
+
+    @Query("SELECT * FROM tasks_table WHERE isCompleted = 0 AND deletedAt IS NULL ORDER BY id DESC")
     fun getPendingTasks(): Flow<List<Task>>
 
-    // Tarefas concluídas
-    @Query("SELECT * FROM tasks_table WHERE isCompleted = 1 ORDER BY completionDate DESC")
+    @Query("SELECT * FROM tasks_table WHERE isCompleted = 1 AND deletedAt IS NULL ORDER BY completionDate DESC")
     fun getCompletedTasks(): Flow<List<Task>>
 
-    @Query("SELECT * FROM tasks_table")
+    @Query("SELECT * FROM tasks_table WHERE deletedAt IS NULL")
     suspend fun getAllTasksSync(): List<Task>
 
-    @Query("SELECT * FROM tasks_table WHERE dueDate >= :startOfDay AND dueDate <= :endOfDay AND isArchived = 0 ORDER BY isCompleted ASC, priority DESC, id ASC")
+    @Query("SELECT * FROM tasks_table WHERE dueDate >= :startOfDay AND dueDate <= :endOfDay AND isArchived = 0 AND deletedAt IS NULL ORDER BY isCompleted ASC, priority DESC, id ASC")
     fun getTasksByDateRange(startOfDay: Long, endOfDay: Long): Flow<List<Task>>
 
-    @Query("SELECT * FROM tasks_table WHERE dueDate >= :startOfDay AND dueDate <= :endOfDay AND isArchived = 0 AND isCompleted = 0")
+    @Query("SELECT * FROM tasks_table WHERE dueDate >= :startOfDay AND dueDate <= :endOfDay AND isArchived = 0 AND isCompleted = 0 AND deletedAt IS NULL")
     suspend fun getPendingTasksByDateRangeSync(startOfDay: Long, endOfDay: Long): List<Task>
 
-    @Query("SELECT * FROM tasks_table WHERE dueDate IS NOT NULL AND isArchived = 0")
+    @Query("SELECT * FROM tasks_table WHERE dueDate IS NOT NULL AND isArchived = 0 AND deletedAt IS NULL")
     fun getAllTasksWithDueDate(): Flow<List<Task>>
+
+    // Sync queries
+    @Query("SELECT * FROM tasks_table WHERE isDirty = 1")
+    suspend fun getDirtyTasks(): List<Task>
+
+    @Query("SELECT * FROM tasks_table WHERE syncId = :syncId LIMIT 1")
+    suspend fun getTaskBySyncId(syncId: String): Task?
+
+    @Query("UPDATE tasks_table SET baseRevision = :rev, isDirty = 0 WHERE syncId = :syncId AND updatedAt = :expectedUpdatedAt")
+    suspend fun markSynced(syncId: String, rev: Long, expectedUpdatedAt: Long)
+
+    @Query("UPDATE tasks_table SET baseRevision = :rev, isDirty = 1 WHERE syncId = :syncId")
+    suspend fun updateBaseRevisionAndDirty(syncId: String, rev: Long)
 }

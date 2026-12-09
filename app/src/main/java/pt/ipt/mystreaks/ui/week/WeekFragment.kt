@@ -464,6 +464,7 @@ class WeekFragment : Fragment(R.layout.fragment_week) {
                         else -> listOf(dayDate)
                     }
 
+                    val sharedRecurrenceId = if (targetDates.size > 1) java.util.UUID.randomUUID().toString() else null
                     val tasksToInsert = targetDates.map { date ->
                         val startMillis = date.atTime(startTime).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
                         val endMillis = date.atTime(endTime).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
@@ -473,7 +474,8 @@ class WeekFragment : Fragment(R.layout.fragment_week) {
                             dueDate = startMillis,
                             endDate = endMillis,
                             reminderMinutesBefore = reminderMinutes,
-                            priority = 3
+                            priority = 3,
+                            recurrenceId = sharedRecurrenceId
                         )
                     }
 

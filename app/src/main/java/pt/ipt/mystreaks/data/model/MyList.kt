@@ -1,9 +1,14 @@
 package pt.ipt.mystreaks.data.model
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
+import java.util.UUID
 
-@Entity(tableName = "lists_table")
+@Entity(
+    tableName = "lists_table",
+    indices = [Index(value = ["syncId"], unique = true)]
+)
 data class MyList(
     @PrimaryKey(autoGenerate = true)
     val id: Int = 0,
@@ -16,5 +21,11 @@ data class MyList(
     var isPinned: Boolean = false,
 
     var orderIndex: Int = 0,
-    var isArchived: Boolean = false
+    var isArchived: Boolean = false,
+
+    var syncId: String = UUID.randomUUID().toString(),
+    var updatedAt: Long = System.currentTimeMillis(),
+    var deletedAt: Long? = null,
+    var baseRevision: Long = 0L,
+    var isDirty: Boolean = true
 )

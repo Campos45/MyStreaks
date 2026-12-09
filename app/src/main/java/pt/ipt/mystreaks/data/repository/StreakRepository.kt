@@ -4,6 +4,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import pt.ipt.mystreaks.data.dao.StreakDao
 import pt.ipt.mystreaks.data.model.Streak
+import pt.ipt.mystreaks.sync.SyncManager
+import java.util.UUID
 
 class StreakRepository(private val streakDao: StreakDao) {
 
@@ -15,14 +17,29 @@ class StreakRepository(private val streakDao: StreakDao) {
     }
 
     suspend fun insert(streak: Streak): Long {
-        return streakDao.insert(streak)
+        val now = System.currentTimeMillis()
+        val prepared = streak.copy(
+            syncId = streak.syncId.ifBlank { UUID.randomUUID().toString() },
+            updatedAt = now,
+            deletedAt = null,
+            isDirty = true
+        )
+        return streakDao.insert(prepared).also { SyncManager.notifyLocalMutation() }
     }
 
     suspend fun update(streak: Streak) {
-        streakDao.update(streak)
+        val now = System.currentTimeMillis()
+        val prepared = streak.copy(
+            syncId = streak.syncId.ifBlank { UUID.randomUUID().toString() },
+            updatedAt = now,
+            isDirty = true
+        )
+        streakDao.update(prepared)
+        SyncManager.notifyLocalMutation()
     }
 
     suspend fun delete(streak: Streak) {
-        streakDao.delete(streak)
+        streakDao.softDelete(streak.id, System.currentTimeMillis())
+        SyncManager.notifyLocalMutation()
     }
 }

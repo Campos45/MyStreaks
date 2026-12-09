@@ -15,6 +15,7 @@ import pt.ipt.mystreaks.R
 import pt.ipt.mystreaks.databinding.ActivityMainBinding
 import pt.ipt.mystreaks.services.DiaryAlarmReceiver
 import pt.ipt.mystreaks.services.StreakWorker
+import pt.ipt.mystreaks.sync.SyncManager
 import pt.ipt.mystreaks.ui.diary.DiaryFragment
 import pt.ipt.mystreaks.ui.lists.ListsFragment
 import pt.ipt.mystreaks.ui.settings.SettingsFragment
@@ -60,6 +61,11 @@ class MainActivity : AppCompatActivity() {
 
         // Agendar lembrete diário do Diário
         DiaryAlarmReceiver.scheduleDailyReminder(this)
+
+        // Agendar sincronização E2EE periódica (se autenticado e desbloqueado)
+        SyncManager.registerAppContext(this)
+        SyncManager.enqueuePeriodicSync(this)
+        SyncManager.triggerOneTimeSync(this)
 
         // Configurar ViewPager2 para swipe horizontal entre os 6 separadores
         binding.viewPager.adapter = MainPagerAdapter(this)

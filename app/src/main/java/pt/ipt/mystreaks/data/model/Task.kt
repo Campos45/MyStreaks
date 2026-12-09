@@ -1,16 +1,22 @@
 package pt.ipt.mystreaks.data.model
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
+import java.util.UUID
 
 // Estrutura de um sub-passo
 data class SubTask(
     val name: String,
-    var isCompleted: Boolean = false
+    var isCompleted: Boolean = false,
+    val syncId: String? = null
 )
 
 // Estrutura da Tarefa Principal
-@Entity(tableName = "tasks_table")
+@Entity(
+    tableName = "tasks_table",
+    indices = [Index(value = ["syncId"], unique = true)]
+)
 data class Task(
     @PrimaryKey(autoGenerate = true)
     val id: Int = 0,
@@ -31,5 +37,12 @@ data class Task(
     var reminderMinutesBefore: Int? = 15,
 
     var isArchived: Boolean = false,
-    var completionNote: String? = null
+    var completionNote: String? = null,
+
+    var recurrenceId: String? = null,
+    var syncId: String = UUID.randomUUID().toString(),
+    var updatedAt: Long = System.currentTimeMillis(),
+    var deletedAt: Long? = null,
+    var baseRevision: Long = 0L,
+    var isDirty: Boolean = true
 )

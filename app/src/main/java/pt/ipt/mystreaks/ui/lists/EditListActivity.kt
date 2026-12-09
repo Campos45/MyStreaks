@@ -35,6 +35,7 @@ import pt.ipt.mystreaks.data.model.MyList
 import pt.ipt.mystreaks.data.model.Tag
 import pt.ipt.mystreaks.data.repository.LogRepository
 import pt.ipt.mystreaks.data.repository.MyListRepository
+import pt.ipt.mystreaks.data.repository.TagRepository
 import pt.ipt.mystreaks.databinding.ActivityEditListBinding
 import pt.ipt.mystreaks.ui.settings.TagDropdownAdapter
 import pt.ipt.mystreaks.utils.AppPreferences
@@ -412,7 +413,7 @@ class EditListActivity : AppCompatActivity() {
                     val tags = database.tagDao().getAllTagsSyncList().filter { it.type == "L" }
                     val exists = tags.any { it.name.trim().equals(finalTag, true) }
                     if (!exists) {
-                        database.tagDao().insert(Tag(name = finalTag, color = "#757575", type = "L"))
+                        TagRepository(database.tagDao()).insert(Tag(name = finalTag, color = "#757575", type = "L"))
                     }
                 }
 

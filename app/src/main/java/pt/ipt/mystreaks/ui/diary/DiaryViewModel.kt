@@ -55,10 +55,10 @@ class DiaryViewModel(
         }
     }
 
-    fun saveNote(date: LocalDate, content: String) = viewModelScope.launch {
+    fun saveNote(date: LocalDate, content: String, mood: String? = null) = viewModelScope.launch {
         val dayMillis = DateHelper.startOfDayMillis(date)
         val trimmed = content.trim()
-        if (trimmed.isEmpty()) {
+        if (trimmed.isEmpty() && mood.isNullOrBlank()) {
             val existing = diaryRepository.getEntryByDate(dayMillis)
             if (existing != null) {
                 diaryRepository.delete(existing)
@@ -68,7 +68,8 @@ class DiaryViewModel(
                 DiaryEntry(
                     dateMillis = dayMillis,
                     content = trimmed,
-                    updatedAt = System.currentTimeMillis()
+                    updatedAt = System.currentTimeMillis(),
+                    mood = mood
                 )
             )
         }
@@ -77,6 +78,7 @@ class DiaryViewModel(
     suspend fun insertTaskAndGetId(task: Task): Long = taskRepository.insert(task)
     fun updateTask(task: Task) = viewModelScope.launch { taskRepository.update(task) }
     fun deleteTask(task: Task) = viewModelScope.launch { taskRepository.delete(task) }
+    fun restoreTask(task: Task) = viewModelScope.launch { taskRepository.restore(task) }
 }
 
 class DiaryViewModelFactory(

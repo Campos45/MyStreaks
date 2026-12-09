@@ -1,16 +1,21 @@
 package pt.ipt.mystreaks.data.model
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.Instant
 import java.time.DayOfWeek
 import java.time.temporal.ChronoUnit
+import java.util.UUID
 
 data class StreakRecord(val count: Int, val startDate: Long, val endDate: Long)
 
-@Entity(tableName = "streaks_table")
+@Entity(
+    tableName = "streaks_table",
+    indices = [Index(value = ["syncId"], unique = true)]
+)
 data class Streak(
     @PrimaryKey(autoGenerate = true)
     val id: Int = 0,
@@ -33,7 +38,13 @@ data class Streak(
     // NOVO: Guarda a lista de dias em que a tarefa foi feita
     var completedDates: List<Long> = emptyList(),
 
-    var notifyDays: List<Int> = emptyList() // Guarda os dias da semana ou mês (ex: [1, 15, 30])
+    var notifyDays: List<Int> = emptyList(), // Guarda os dias da semana ou mês (ex: [1, 15, 30])
+
+    var syncId: String = UUID.randomUUID().toString(),
+    var updatedAt: Long = System.currentTimeMillis(),
+    var deletedAt: Long? = null,
+    var baseRevision: Long = 0L,
+    var isDirty: Boolean = true
 ) {
     fun calculateCurrentStreak(): Int {
         if (completedDates.isEmpty()) return 0

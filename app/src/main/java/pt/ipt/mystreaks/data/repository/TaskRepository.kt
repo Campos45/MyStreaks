@@ -3,6 +3,8 @@ package pt.ipt.mystreaks.data.repository
 import kotlinx.coroutines.flow.Flow
 import pt.ipt.mystreaks.data.dao.TaskDao
 import pt.ipt.mystreaks.data.model.Task
+import pt.ipt.mystreaks.sync.SyncManager
+import java.util.UUID
 
 class TaskRepository(private val taskDao: TaskDao) {
     val pendingTasks: Flow<List<Task>> = taskDao.getPendingTasks()
@@ -13,8 +15,48 @@ class TaskRepository(private val taskDao: TaskDao) {
         return taskDao.getTasksByDateRange(startOfDay, endOfDay)
     }
 
-    suspend fun insert(task: Task): Long { return taskDao.insert(task) }
-    suspend fun insertAll(tasks: List<Task>): List<Long> { return taskDao.insertAll(tasks) }
-    suspend fun update(task: Task) { taskDao.update(task) }
-    suspend fun delete(task: Task) { taskDao.delete(task) }
+    suspend fun insert(task: Task): Long {
+        val now = System.currentTimeMillis()
+        val prepared = task.copy(
+            syncId = task.syncId.ifBlank { UUID.randomUUID().toString() },
+            updatedAt = now,
+            deletedAt = null,
+            isDirty = true
+        )
+        return taskDao.insert(prepared).also { SyncManager.notifyLocalMutation() }
+    }
+
+    suspend fun insertAll(tasks: List<Task>): List<Long> {
+        val now = System.currentTimeMillis()
+        val prepared = tasks.map { task ->
+            task.copy(
+                syncId = task.syncId.ifBlank { UUID.randomUUID().toString() },
+                updatedAt = now,
+                deletedAt = null,
+                isDirty = true
+            )
+        }
+        return taskDao.insertAll(prepared).also { SyncManager.notifyLocalMutation() }
+    }
+
+    suspend fun update(task: Task) {
+        val now = System.currentTimeMillis()
+        val prepared = task.copy(
+            syncId = task.syncId.ifBlank { UUID.randomUUID().toString() },
+            updatedAt = now,
+            isDirty = true
+        )
+        taskDao.update(prepared)
+        SyncManager.notifyLocalMutation()
+    }
+
+    suspend fun delete(task: Task) {
+        taskDao.softDelete(task.id, System.currentTimeMillis())
+        SyncManager.notifyLocalMutation()
+    }
+
+    suspend fun restore(task: Task) {
+        taskDao.restoreDeleted(task.id, System.currentTimeMillis())
+        SyncManager.notifyLocalMutation()
+    }
 }
