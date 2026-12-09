@@ -474,18 +474,14 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                     syncManager.resolveAuthClientIds(serverUrl, manualClientId)
                 }
                 val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
-                val credStartMs = System.currentTimeMillis()
                 val keyBundleState = try {
                     val idToken = requestGoogleIdToken(authIds.webClientId)
                     withContext(Dispatchers.IO) {
                         syncManager.authenticateWithGoogle(serverUrl, idToken, deviceName)
                     }
-                } catch (credErr: GetCredentialException) {
-                    val elapsedMs = System.currentTimeMillis() - credStartMs
-                    if (credErr is GetCredentialCancellationException && elapsedMs > 1200L) {
-                        throw credErr
-                    }
-                    // Fallback automático via Browser PKCE (quando OneTap/SHA-1 não está disponível ou falha rápido)
+                } catch (_: GetCredentialException) {
+                    // Sem Android SHA-1 registado ou Play Services falhou/cancelou:
+                    // usa sempre o Browser PKCE (mesmo fluxo fiável do Desktop, sem precisar de SHA-1)
                     val pkce = pt.ipt.mystreaks.sync.LoopbackOAuthHelper.authorizeViaBrowser(
                         requireContext(),
                         authIds.desktopClientId
@@ -563,15 +559,7 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
             .addCredentialOption(googleIdOption)
             .build()
 
-        val result = try {
-            credentialManager.getCredential(requireActivity(), request)
-        } catch (e: NoCredentialException) {
-            val signInOption = GetSignInWithGoogleOption.Builder(webClientId).build()
-            val fallbackReq = GetCredentialRequest.Builder()
-                .addCredentialOption(signInOption)
-                .build()
-            credentialManager.getCredential(requireActivity(), fallbackReq)
-        }
+        val result = credentialManager.getCredential(requireActivity(), request)
 
         val credential = result.credential
         if (credential is CustomCredential &&

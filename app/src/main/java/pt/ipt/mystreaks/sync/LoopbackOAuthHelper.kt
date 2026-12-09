@@ -59,6 +59,10 @@ object LoopbackOAuthHelper {
                     srv.accept().use { socket ->
                         val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
                         val firstLine = reader.readLine().orEmpty()
+                        while (true) {
+                            val hdr = reader.readLine()
+                            if (hdr.isNullOrEmpty()) break
+                        }
                         val path = firstLine.split(" ").getOrNull(1).orEmpty()
 
                         if (!path.startsWith("/callback")) {
@@ -78,8 +82,10 @@ object LoopbackOAuthHelper {
                         } else {
                             "<html><body style='font-family:sans-serif;text-align:center;padding:40px'><h2>Erro no login</h2><p>Volta à app MyStreaks e tenta novamente.</p></body></html>"
                         }
-                        val resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${html.toByteArray().size}\r\nConnection: close\r\n\r\n$html"
+                        val htmlBytes = html.toByteArray(StandardCharsets.UTF_8)
+                        val resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${htmlBytes.size}\r\nConnection: close\r\n\r\n"
                         socket.getOutputStream().write(resp.toByteArray(StandardCharsets.UTF_8))
+                        socket.getOutputStream().write(htmlBytes)
                         socket.getOutputStream().flush()
 
                         if (!err.isNullOrBlank()) {
