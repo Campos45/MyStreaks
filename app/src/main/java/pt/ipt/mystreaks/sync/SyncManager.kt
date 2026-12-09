@@ -37,6 +37,15 @@ sealed class KeyBundleCheckResult {
     object NoVaultOnServer : KeyBundleCheckResult()
 }
 
+class ServerTlsException(
+    val url: String,
+    cause: javax.net.ssl.SSLException
+) : IllegalStateException(
+    "Erro HTTPS/TLS ao ligar a $url (${cause.message ?: cause.javaClass.simpleName}). " +
+        "Se o teu servidor CasaOS corre na porta :8443 sem 'tailscale serve', usa http:// em vez de https://.",
+    cause
+)
+
 class SyncManager(private val context: Context) {
 
     private val appContext = context.applicationContext
@@ -59,9 +68,7 @@ class SyncManager(private val context: Context) {
         val resp = try {
             api.getAuthConfig()
         } catch (e: javax.net.ssl.SSLException) {
-            throw IllegalStateException(
-                "Erro HTTPS/TLS em $baseUrl. Se ligas direto à porta :8443 do CasaOS sem 'tailscale serve', usa http:// em vez de https://."
-            )
+            throw ServerTlsException(baseUrl, e)
         }
         if (resp.isSuccessful && resp.body() != null) {
             val body = resp.body()!!

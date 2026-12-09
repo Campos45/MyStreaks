@@ -390,9 +390,9 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
         val unlocked = store.isVaultUnlocked()
 
         if (!authed) {
-            val hasServer = store.getServerUrl().isNotBlank()
-            binding.tvSyncStatus.text = if (hasServer) {
-                "Pronto para iniciar sessão com Google"
+            val savedUrl = store.getServerUrl()
+            binding.tvSyncStatus.text = if (savedUrl.isNotBlank()) {
+                "Pronto para iniciar sessão ($savedUrl)"
             } else {
                 "Sincronização desligada"
             }
@@ -507,12 +507,48 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                 }
             } catch (e: GetCredentialCancellationException) {
                 Toast.makeText(requireContext(), "Login cancelado.", Toast.LENGTH_SHORT).show()
+            } catch (e: pt.ipt.mystreaks.sync.ServerTlsException) {
+                showLoginErrorDialog(serverUrl, e.message ?: "Erro HTTPS/TLS", allowHttpSwitch = true)
             } catch (e: Exception) {
-                Toast.makeText(requireContext(), "Erro: ${e.message}", Toast.LENGTH_LONG).show()
+                showLoginErrorDialog(serverUrl, e.message ?: e.javaClass.simpleName, allowHttpSwitch = serverUrl.startsWith("https://"))
             } finally {
                 if (_binding != null) binding.btnGoogleSignIn.isEnabled = true
             }
         }
+    }
+
+    private fun showLoginErrorDialog(
+        failedUrl: String,
+        message: String,
+        allowHttpSwitch: Boolean
+    ) {
+        if (!isAdded) return
+        val ctx = requireContext()
+        val builder = MaterialAlertDialogBuilder(ctx)
+            .setTitle("Falha ao ligar / autenticar")
+            .setMessage("Servidor: $failedUrl\n\n$message")
+            .setNegativeButton("Alterar URL") { _, _ ->
+                binding.tilServerUrl.visibility = View.VISIBLE
+                binding.tilGoogleClientId.visibility = View.VISIBLE
+                binding.etSyncServerUrl.requestFocus()
+            }
+            .setNeutralButton(R.string.cancel, null)
+
+        if (allowHttpSwitch && failedUrl.startsWith("https://")) {
+            val withoutScheme = failedUrl.removePrefix("https://")
+            val httpCandidate = if (withoutScheme.contains(":")) {
+                "http://$withoutScheme"
+            } else {
+                "http://$withoutScheme:8443"
+            }
+            builder.setPositiveButton("Tentar HTTP ($httpCandidate)") { _, _ ->
+                binding.etSyncServerUrl.setText(httpCandidate)
+                syncManager.store.saveServerUrl(httpCandidate)
+                refreshSyncUI()
+                executeGoogleSignIn(httpCandidate)
+            }
+        }
+        builder.show()
     }
 
     private suspend fun requestGoogleIdToken(webClientId: String): String {
