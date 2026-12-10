@@ -3,6 +3,7 @@ package pt.ipt.mystreaks.sync
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.browser.customtabs.CustomTabsIntent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
@@ -16,15 +17,24 @@ import java.util.Base64
 
 object LoopbackOAuthHelper {
 
+    private const val PREFERRED_PORT = 53682
+
     data class PkceResult(
         val code: String,
         val codeVerifier: String,
-        val redirectUri: String
+        val redirectUri: String,
+        val usedClientId: String
     )
 
     suspend fun authorizeViaBrowser(context: Context, clientId: String): PkceResult =
         withContext(Dispatchers.IO) {
-            val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+            val cleanClientId = clientId.trim()
+            val loopback = InetAddress.getByName("127.0.0.1")
+            val server = runCatching {
+                ServerSocket(PREFERRED_PORT, 4, loopback)
+            }.getOrElse {
+                ServerSocket(0, 4, loopback)
+            }
             server.soTimeout = 120_000
             val port = server.localPort
             val redirectUri = "http://127.0.0.1:$port/callback"
@@ -35,7 +45,7 @@ object LoopbackOAuthHelper {
 
             val authUri = Uri.parse("https://accounts.google.com/o/oauth2/v2/auth")
                 .buildUpon()
-                .appendQueryParameter("client_id", clientId.trim())
+                .appendQueryParameter("client_id", cleanClientId)
                 .appendQueryParameter("redirect_uri", redirectUri)
                 .appendQueryParameter("response_type", "code")
                 .appendQueryParameter("scope", "openid email profile")
@@ -46,15 +56,23 @@ object LoopbackOAuthHelper {
                 .build()
 
             withContext(Dispatchers.Main) {
-                val intent = Intent(Intent.ACTION_VIEW, authUri).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                try {
+                    val customTabsIntent = CustomTabsIntent.Builder()
+                        .setShowTitle(true)
+                        .build()
+                    customTabsIntent.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    customTabsIntent.launchUrl(context, authUri)
+                } catch (_: Exception) {
+                    val intent = Intent(Intent.ACTION_VIEW, authUri).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(intent)
                 }
-                context.startActivity(intent)
             }
 
             server.use { srv ->
                 var attempts = 0
-                while (attempts < 6) {
+                while (attempts < 8) {
                     attempts++
                     srv.accept().use { socket ->
                         val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
@@ -66,7 +84,8 @@ object LoopbackOAuthHelper {
                         val path = firstLine.split(" ").getOrNull(1).orEmpty()
 
                         if (!path.startsWith("/callback")) {
-                            val notFound = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            val notFound =
+                                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                             socket.getOutputStream().write(notFound.toByteArray(StandardCharsets.UTF_8))
                             socket.getOutputStream().flush()
                             return@use
@@ -77,13 +96,34 @@ object LoopbackOAuthHelper {
                         val code = parsed.getQueryParameter("code")
                         val state = parsed.getQueryParameter("state")
 
-                        val html = if (err == null && !code.isNullOrBlank() && state == expectedState) {
-                            "<html><body style='font-family:sans-serif;text-align:center;padding:40px'><h2>Login concluído</h2><p>Podes voltar à app MyStreaks.</p></body></html>"
+                        val ok = err == null && !code.isNullOrBlank() && state == expectedState
+                        val html = if (ok) {
+                            """
+                            <html>
+                            <head><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+                            <body style="font-family:sans-serif;text-align:center;padding:40px;background:#0f172a;color:#f8fafc">
+                              <h2>Login concluído</h2>
+                              <p>A voltar à app MyStreaks...</p>
+                              <p style="margin-top:24px"><a href="mystreaks://oauth-complete" style="display:inline-block;padding:12px 20px;background:#4f46e5;color:#fff;text-decoration:none;border-radius:10px;font-weight:600">Voltar ao MyStreaks</a></p>
+                              <script>setTimeout(function(){ window.location.replace("mystreaks://oauth-complete"); }, 150);</script>
+                            </body>
+                            </html>
+                            """.trimIndent()
                         } else {
-                            "<html><body style='font-family:sans-serif;text-align:center;padding:40px'><h2>Erro no login</h2><p>Volta à app MyStreaks e tenta novamente.</p></body></html>"
+                            """
+                            <html>
+                            <head><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+                            <body style="font-family:sans-serif;text-align:center;padding:40px;background:#0f172a;color:#fca5a5">
+                              <h2>Erro no login</h2>
+                              <p>Volta à app MyStreaks e tenta novamente.</p>
+                              <p style="margin-top:24px"><a href="mystreaks://oauth-complete" style="color:#93c5fd">Voltar ao MyStreaks</a></p>
+                            </body>
+                            </html>
+                            """.trimIndent()
                         }
                         val htmlBytes = html.toByteArray(StandardCharsets.UTF_8)
-                        val resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${htmlBytes.size}\r\nConnection: close\r\n\r\n"
+                        val resp =
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${htmlBytes.size}\r\nConnection: close\r\n\r\n"
                         socket.getOutputStream().write(resp.toByteArray(StandardCharsets.UTF_8))
                         socket.getOutputStream().write(htmlBytes)
                         socket.getOutputStream().flush()
@@ -99,7 +139,8 @@ object LoopbackOAuthHelper {
                         return@withContext PkceResult(
                             code = validCode,
                             codeVerifier = verifier,
-                            redirectUri = redirectUri
+                            redirectUri = redirectUri,
+                            usedClientId = cleanClientId
                         )
                     }
                 }

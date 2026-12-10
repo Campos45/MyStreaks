@@ -24,12 +24,15 @@ data class GoogleCodeAuthRequest(
     val code: String,
     val codeVerifier: String,
     val redirectUri: String,
-    val deviceName: String
+    val deviceName: String,
+    val clientId: String? = null
 )
 
 data class AuthConfigResponse(
     val googleClientId: String = "",
-    val desktopClientId: String = ""
+    val desktopClientId: String = "",
+    val androidClientId: String = "",
+    val hasClientSecret: Boolean = false
 )
 
 data class RefreshRequest(

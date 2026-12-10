@@ -24,6 +24,7 @@
         tools:targetApi="33">
         <activity
             android:name=".ui.main.MainActivity"
+            android:launchMode="singleTop"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -32,6 +33,21 @@
             <meta-data
                 android:name="android.app.shortcuts"
                 android:resource="@xml/shortcuts" />
+        </activity>
+
+        <activity
+            android:name=".sync.OAuthRedirectActivity"
+            android:exported="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="mystreaks"
+                    android:host="oauth-complete" />
+            </intent-filter>
         </activity>
 
         <activity android:name=".ui.lists.EditListActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />

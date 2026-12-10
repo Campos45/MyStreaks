@@ -116,10 +116,11 @@ dependencies {
     // E2EE Sync: Argon2id (Pure JVM/Android compatible)
     implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
 
-    // E2EE Sync: Google Sign-In via Credential Manager
+    // E2EE Sync: Google Sign-In via Credential Manager + Chrome Custom Tabs PKCE
     implementation("androidx.credentials:credentials:1.3.0")
     implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
     implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
+    implementation("androidx.browser:browser:1.8.0")
 
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
 

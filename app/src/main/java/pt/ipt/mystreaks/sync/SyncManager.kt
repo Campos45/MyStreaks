@@ -29,7 +29,9 @@ data class SyncResult(
 
 data class AuthClientIds(
     val webClientId: String,
-    val desktopClientId: String
+    val desktopClientId: String,
+    val androidClientId: String = "",
+    val hasClientSecret: Boolean = false
 )
 
 sealed class KeyBundleCheckResult {
@@ -70,15 +72,24 @@ class SyncManager(private val context: Context) {
         } catch (e: javax.net.ssl.SSLException) {
             throw ServerTlsException(baseUrl, e)
         }
+        if (resp.code() == 404) {
+            throw IllegalStateException(
+                "O servidor CasaOS em $baseUrl ainda está na versão antiga (falta /auth/config e /auth/google-code). " +
+                    "No CasaOS, dentro da pasta 'server', corre: git pull && docker compose up -d --build"
+            )
+        }
         if (resp.isSuccessful && resp.body() != null) {
             val body = resp.body()!!
             val webId = body.googleClientId.trim()
             val desktopId = body.desktopClientId.trim().ifBlank { webId }
+            val androidId = body.androidClientId.trim()
             if (webId.isNotBlank() || desktopId.isNotBlank()) {
                 if (webId.isNotBlank()) store.saveGoogleClientId(webId)
                 return AuthClientIds(
                     webClientId = webId.ifBlank { desktopId },
-                    desktopClientId = desktopId.ifBlank { webId }
+                    desktopClientId = desktopId.ifBlank { webId },
+                    androidClientId = androidId,
+                    hasClientSecret = body.hasClientSecret
                 )
             }
         }
@@ -241,7 +252,8 @@ class SyncManager(private val context: Context) {
         code: String,
         codeVerifier: String,
         redirectUri: String,
-        deviceName: String
+        deviceName: String,
+        clientId: String? = null
     ): KeyBundleCheckResult {
         val baseUrl = normalizeServerUrl(serverUrl)
         require(baseUrl.startsWith("http://") || baseUrl.startsWith("https://")) {
@@ -251,8 +263,19 @@ class SyncManager(private val context: Context) {
 
         val api = SyncApiService.create(baseUrl)
         val authResp = api.authGoogleCode(
-            GoogleCodeAuthRequest(code.trim(), codeVerifier.trim(), redirectUri.trim(), deviceName)
+            GoogleCodeAuthRequest(
+                code = code.trim(),
+                codeVerifier = codeVerifier.trim(),
+                redirectUri = redirectUri.trim(),
+                deviceName = deviceName,
+                clientId = clientId?.trim()?.takeIf { it.isNotEmpty() }
+            )
         )
+        if (authResp.code() == 404) {
+            throw IllegalStateException(
+                "O servidor CasaOS ainda não tem o endpoint /auth/google-code. Atualiza o servidor com 'git pull && docker compose up -d --build'."
+            )
+        }
         if (!authResp.isSuccessful || authResp.body() == null) {
             val err = authResp.errorBody()?.string().orEmpty()
             throw IllegalStateException("Falha na autenticação: ${err.ifBlank { authResp.message() }}")

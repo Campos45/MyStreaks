@@ -474,17 +474,29 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                     syncManager.resolveAuthClientIds(serverUrl, manualClientId)
                 }
                 val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
-                val keyBundleState = try {
-                    val idToken = requestGoogleIdToken(authIds.webClientId)
+                val idToken = if (authIds.webClientId.isNotBlank()) {
+                    try {
+                        requestGoogleIdToken(authIds.webClientId)
+                    } catch (_: GetCredentialException) {
+                        null
+                    } catch (_: IllegalArgumentException) {
+                        null
+                    }
+                } else {
+                    null
+                }
+
+                val keyBundleState = if (idToken != null) {
                     withContext(Dispatchers.IO) {
                         syncManager.authenticateWithGoogle(serverUrl, idToken, deviceName)
                     }
-                } catch (_: GetCredentialException) {
+                } else {
                     // Sem Android SHA-1 registado ou Play Services falhou/cancelou:
-                    // usa sempre o Browser PKCE (mesmo fluxo fiável do Desktop, sem precisar de SHA-1)
+                    // usa Custom Tabs + PKCE (mesmo fluxo do Desktop, sem precisar de SHA-1)
+                    val pkceClientId = authIds.desktopClientId.ifBlank { authIds.webClientId }
                     val pkce = pt.ipt.mystreaks.sync.LoopbackOAuthHelper.authorizeViaBrowser(
                         requireContext(),
-                        authIds.desktopClientId
+                        pkceClientId
                     )
                     withContext(Dispatchers.IO) {
                         syncManager.authenticateWithGoogleCode(
@@ -492,10 +504,12 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                             code = pkce.code,
                             codeVerifier = pkce.codeVerifier,
                             redirectUri = pkce.redirectUri,
-                            deviceName = deviceName
+                            deviceName = deviceName,
+                            clientId = pkce.usedClientId
                         )
                     }
                 }
+                if (!isAdded) return@launch
                 refreshSyncUI()
                 when (keyBundleState) {
                     is KeyBundleCheckResult.ExistingVault -> showUnlockVaultDialog()
