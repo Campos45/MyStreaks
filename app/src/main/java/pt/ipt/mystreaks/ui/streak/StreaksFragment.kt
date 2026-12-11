@@ -179,6 +179,7 @@ class StreaksFragment : Fragment(R.layout.fragment_streaks) {
                 if (expiredStreaksToUpdate.isNotEmpty()) {
                     viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
                         database.streakDao().updateAll(expiredStreaksToUpdate)
+                        pt.ipt.mystreaks.sync.SyncManager.notifyLocalMutation()
                     }
                 }
             }

@@ -432,6 +432,7 @@ class SyncManager(private val context: Context) {
                 diaryCount++
             }
         }
+        notifyLocalMutation()
         return ImportStats(tagCount, streakCount, taskCount, listCount, diaryCount)
     }
 
@@ -938,6 +939,9 @@ class SyncManager(private val context: Context) {
                 conflictDao.markResolved(cid)
             }
         }
+        if (acceptedIds.isNotEmpty() || rejectedIds.isNotEmpty() || mergedStreakIds.isNotEmpty()) {
+            notifyLocalMutation()
+        }
     }
 
     suspend fun getBackupStatus(): List<BackupSlotDto> {
@@ -1112,6 +1116,18 @@ class SyncManager(private val context: Context) {
         return baseUrl to SyncApiService.create(baseUrl)
     }
 
+    suspend fun ensureFreshAccessToken(forceRefresh: Boolean = false): Pair<String, String>? {
+        val baseUrl = store.getServerUrl()
+        if (baseUrl.isBlank() || !store.isAuthenticated()) return null
+        val api = SyncApiService.create(baseUrl)
+        val token = if (forceRefresh) {
+            refreshAccessToken(api)
+        } else {
+            store.getAccessToken()?.takeIf { it.isNotBlank() } ?: refreshAccessToken(api)
+        }
+        return baseUrl to token
+    }
+
     private suspend fun <T> executeWithRefresh(
         baseUrl: String,
         api: SyncApiService,
@@ -1203,7 +1219,7 @@ class SyncManager(private val context: Context) {
                 .build()
             val req = OneTimeWorkRequestBuilder<SyncWorker>()
                 .setConstraints(constraints)
-                .setInitialDelay(5, TimeUnit.SECONDS)
+                .setInitialDelay(1, TimeUnit.SECONDS)
                 .build()
             WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
                 DEBOUNCED_SYNC_WORK,

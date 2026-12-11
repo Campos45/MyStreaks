@@ -5,22 +5,57 @@ import android.content.Intent
 import android.os.Bundle
 import android.view.View
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.gson.Gson
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import pt.ipt.mystreaks.R
+import pt.ipt.mystreaks.data.BackupJsonParser
 import pt.ipt.mystreaks.databinding.ActivityWelcomeAuthBinding
 import pt.ipt.mystreaks.sync.GoogleSignInHelper
 import pt.ipt.mystreaks.sync.KeyBundleCheckResult
 import pt.ipt.mystreaks.sync.ServerTlsException
 import pt.ipt.mystreaks.sync.SyncManager
+import java.io.InputStreamReader
 
 class WelcomeAuthActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityWelcomeAuthBinding
     private lateinit var syncManager: SyncManager
+    private var pendingBackupJson: String? = null
+
+    private val importBackupLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        uri ?: return@registerForActivityResult
+        lifecycleScope.launch {
+            try {
+                val (json, summaryText) = withContext(Dispatchers.IO) {
+                    val input = contentResolver.openInputStream(uri)
+                        ?: throw IllegalStateException("Não foi possível ler o ficheiro.")
+                    val raw = InputStreamReader(input).use { it.readText() }
+                    val parsed = BackupJsonParser.parse(raw, Gson())
+                    val sCount = parsed.streaks?.size ?: 0
+                    val tCount = parsed.tasks?.size ?: 0
+                    val lCount = parsed.lists?.size ?: 0
+                    val dCount = parsed.diaryEntries?.size ?: 0
+                    raw to "Backup pronto: $sCount streaks, $tCount tarefas, $lCount notas, $dCount diários (toca p/ limpar)"
+                }
+                pendingBackupJson = json
+                binding.tvWelcomeBackupStatus.visibility = View.VISIBLE
+                binding.tvWelcomeBackupStatus.text = summaryText
+            } catch (e: Exception) {
+                pendingBackupJson = null
+                binding.tvWelcomeBackupStatus.visibility = View.GONE
+                showError("Backup JSON inválido: ${e.message}")
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -34,6 +69,15 @@ class WelcomeAuthActivity : AppCompatActivity() {
         binding.btnWelcomeAdvanced.setOnClickListener {
             val vis = binding.tilWelcomeClientId.visibility == View.VISIBLE
             binding.tilWelcomeClientId.visibility = if (vis) View.GONE else View.VISIBLE
+        }
+
+        binding.btnWelcomeImportBackup.setOnClickListener {
+            importBackupLauncher.launch(arrayOf("application/json", "*/*"))
+        }
+
+        binding.tvWelcomeBackupStatus.setOnClickListener {
+            pendingBackupJson = null
+            binding.tvWelcomeBackupStatus.visibility = View.GONE
         }
 
         binding.btnWelcomeGoogle.setOnClickListener {
@@ -53,9 +97,7 @@ class WelcomeAuthActivity : AppCompatActivity() {
         }
 
         binding.btnWelcomeOffline.setOnClickListener {
-            syncManager.store.setOfflineModeChosen(true)
-            setResult(Activity.RESULT_OK, Intent().putExtra(EXTRA_AUTHENTICATED, false))
-            finish()
+            completeAndFinish(authenticated = false)
         }
     }
 
@@ -122,18 +164,46 @@ class WelcomeAuthActivity : AppCompatActivity() {
         binding.tvWelcomeError.text = msg
     }
 
-    private fun handleKeyBundleResult(res: KeyBundleCheckResult) {
-        val finishAuthed: () -> Unit = {
-            setResult(Activity.RESULT_OK, Intent().putExtra(EXTRA_AUTHENTICATED, true))
+    private fun completeAndFinish(authenticated: Boolean) {
+        val backupJson = pendingBackupJson
+        if (backupJson.isNullOrBlank()) {
+            if (!authenticated) syncManager.store.setOfflineModeChosen(true)
+            setResult(Activity.RESULT_OK, Intent().putExtra(EXTRA_AUTHENTICATED, authenticated))
             finish()
+            return
         }
+
+        binding.btnWelcomeOffline.isEnabled = false
+        binding.btnWelcomeGoogle.isEnabled = false
+        lifecycleScope.launch {
+            try {
+                val stats = withContext(Dispatchers.IO) {
+                    syncManager.restoreBackupJson(backupJson)
+                }
+                Toast.makeText(
+                    this@WelcomeAuthActivity,
+                    "Base inicial importada: ${stats.streaks} streaks, ${stats.tasks} tarefas, ${stats.lists} listas!",
+                    Toast.LENGTH_LONG
+                ).show()
+                if (!authenticated) syncManager.store.setOfflineModeChosen(true)
+                setResult(Activity.RESULT_OK, Intent().putExtra(EXTRA_AUTHENTICATED, authenticated))
+                finish()
+            } catch (e: Exception) {
+                showError("Falha ao importar backup: ${e.message}")
+                binding.btnWelcomeOffline.isEnabled = true
+                binding.btnWelcomeGoogle.isEnabled = true
+            }
+        }
+    }
+
+    private fun handleKeyBundleResult(res: KeyBundleCheckResult) {
         when (res) {
             is KeyBundleCheckResult.ExistingVault -> {
                 VaultAuthDialogs.showUnlockVaultDialog(
                     context = this,
                     scope = lifecycleScope,
                     syncManager = syncManager,
-                    onUnlocked = finishAuthed
+                    onUnlocked = { completeAndFinish(authenticated = true) }
                 )
             }
             KeyBundleCheckResult.NoVaultOnServer -> {
@@ -141,7 +211,7 @@ class WelcomeAuthActivity : AppCompatActivity() {
                     context = this,
                     scope = lifecycleScope,
                     syncManager = syncManager,
-                    onCreated = finishAuthed
+                    onCreated = { completeAndFinish(authenticated = true) }
                 )
             }
         }

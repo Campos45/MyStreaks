@@ -21,6 +21,7 @@ import pt.ipt.mystreaks.R
 import pt.ipt.mystreaks.databinding.ActivityMainBinding
 import pt.ipt.mystreaks.services.DiaryAlarmReceiver
 import pt.ipt.mystreaks.services.StreakWorker
+import pt.ipt.mystreaks.sync.RealtimeSyncClient
 import pt.ipt.mystreaks.sync.SyncManager
 import pt.ipt.mystreaks.ui.auth.WelcomeAuthActivity
 import pt.ipt.mystreaks.ui.diary.DiaryFragment
@@ -38,6 +39,8 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var syncManager: SyncManager
+    private lateinit var realtimeSyncClient: RealtimeSyncClient
+    private var initialPreviewOpen = false
 
     private val welcomeAuthLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -85,6 +88,7 @@ class MainActivity : AppCompatActivity() {
 
         // Agendar sincronização E2EE periódica (se autenticado e desbloqueado)
         syncManager = SyncManager(this)
+        realtimeSyncClient = RealtimeSyncClient(syncManager)
         SyncManager.registerAppContext(this)
 
         val wantsPreviewFromNotif = intent?.getBooleanExtra(EXTRA_SHOW_SYNC_PREVIEW, false) == true
@@ -185,21 +189,44 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        realtimeSyncClient.start(lifecycleScope)
+        if (!initialPreviewOpen &&
+            syncManager.store.isAuthenticated() &&
+            syncManager.store.isVaultUnlocked()
+        ) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                runCatching { syncManager.syncNow(isBackground = true) }
+            }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        realtimeSyncClient.stop()
+    }
+
     fun launchWelcomeLogin() {
         welcomeAuthLauncher.launch(Intent(this, WelcomeAuthActivity::class.java))
     }
 
     fun openSyncPreviewPrompt() {
+        initialPreviewOpen = true
         SyncPreviewDialog.show(
             context = this,
             scope = lifecycleScope,
             syncManager = syncManager,
             onSynced = { res ->
+                initialPreviewOpen = false
                 Toast.makeText(
                     this,
                     "Sync: ${res.pushed} enviados, ${res.pulled} recebidos, ${res.conflictsCreated} conflito(s).",
                     Toast.LENGTH_LONG
                 ).show()
+            },
+            onDismissedWithoutSync = {
+                initialPreviewOpen = false
             }
         )
     }

@@ -163,8 +163,8 @@
     <string name="sync_now">Sincronizar Agora</string>
     <string name="sync_unlock_vault">Desbloquear Cofre</string>
     <string name="sync_lock_vault">Bloquear Cofre</string>
-    <string name="sync_logout">Desligar</string>
-    <string name="sync_backups_btn">Backups Servidor</string>
+    <string name="sync_logout">Terminar Sessão</string>
+    <string name="sync_backups_btn">Backups Nuvem</string>
     <string name="sync_backups_run">Forçar Backup</string>
     <string name="sync_resolve_conflicts">Resolver Conflitos (%1$d)</string>
     <string name="sync_conflicts_title">Conflitos de Sincronização (%1$d)</string>
@@ -180,10 +180,10 @@
     <string name="sync_conflicts_notif_body">%1$d alteração(ões) precisam da tua escolha manual.</string>
     <string name="sync_conflict_merge_streak">Juntar datas concluídas de ambos os dispositivos</string>
     <string name="sync_conflict_action_merge">Ação: Unir histórico de dias (sem perdas)</string>
-    <string name="sync_change_master_pw">Alterar Master Password</string>
+    <string name="sync_change_master_pw">Master Password</string>
     <string name="sync_devices_btn">Dispositivos</string>
     <string name="sync_preview_btn">Pré-visualizar &amp; Sincronizar</string>
-    <string name="sync_checkpoints_btn">Pontos de Restauro</string>
+    <string name="sync_checkpoints_btn">Restauro Local</string>
     <string name="sync_open_login_btn">Abrir ecrã inicial de Login / Conta</string>
     <string name="sync_local_account_btn">Conta no Servidor (Criar / Entrar)</string>
     <string name="sync_safety_brake_title">Proteção Anti-Regressão MyStreaks</string>

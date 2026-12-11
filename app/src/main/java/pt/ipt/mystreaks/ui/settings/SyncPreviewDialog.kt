@@ -47,6 +47,7 @@ object SyncPreviewDialog {
         val cbForceOlder = view.findViewById<MaterialCheckBox>(R.id.cbForceOverwriteOlder)
         val rv = view.findViewById<RecyclerView>(R.id.rvSyncPreviewItems)
         val tvEmpty = view.findViewById<TextView>(R.id.tvPreviewEmpty)
+        val btnSaveCheckpoint = view.findViewById<com.google.android.material.button.MaterialButton>(R.id.btnSavePreviewCheckpoint)
         val tvError = view.findViewById<TextView>(R.id.tvPreviewError)
 
         rv.layoutManager = LinearLayoutManager(context)
@@ -55,16 +56,14 @@ object SyncPreviewDialog {
         val dialog = MaterialAlertDialogBuilder(context)
             .setTitle("Pré-visualizar Sincronização")
             .setView(view)
-            .setPositiveButton("Confirmar e Sincronizar", null)
-            .setNeutralButton("Checkpoint", null)
+            .setPositiveButton("Confirmar", null)
             .setNegativeButton("Agora não") { _, _ -> onDismissedWithoutSync() }
             .create()
 
         dialog.setOnShowListener {
             val btnConfirm = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-            val btnCheckpoint = dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
             btnConfirm.isEnabled = false
-            btnCheckpoint.isEnabled = false
+            btnSaveCheckpoint.isEnabled = false
 
             fun updateConfirmEnabled() {
                 val p = currentPreview
@@ -73,7 +72,7 @@ object SyncPreviewDialog {
 
             cbRisk.setOnCheckedChangeListener { _, _ -> updateConfirmEnabled() }
 
-            btnCheckpoint.setOnClickListener {
+            btnSaveCheckpoint.setOnClickListener {
                 scope.launch {
                     try {
                         withContext(Dispatchers.IO) {
@@ -102,7 +101,7 @@ object SyncPreviewDialog {
                         onSynced(res)
                     } catch (e: Exception) {
                         btnConfirm.isEnabled = true
-                        btnConfirm.text = "Confirmar e Sincronizar"
+                        btnConfirm.text = "Confirmar"
                         Toast.makeText(context, "Erro no sync: ${e.message}", Toast.LENGTH_LONG).show()
                     }
                 }
@@ -114,7 +113,7 @@ object SyncPreviewDialog {
                     currentPreview = p
                     pb.visibility = View.GONE
                     layoutContent.visibility = View.VISIBLE
-                    btnCheckpoint.isEnabled = true
+                    btnSaveCheckpoint.isEnabled = true
 
                     val fmt = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
                     tvLastSync.text = if (p.lastSyncAt != null) {
