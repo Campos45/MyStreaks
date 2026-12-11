@@ -337,14 +337,40 @@
                     android:text="@string/sync_sign_in_google" />
 
                 <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnToggleAdvancedOAuth"
-                    style="@style/Widget.MaterialComponents.Button.TextButton"
-                    android:layout_width="wrap_content"
+                    android:id="@+id/btnLocalAccountSignIn"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_gravity="end"
-                    android:text="@string/sync_advanced_oauth"
-                    android:textSize="11sp"
-                    android:textColor="@color/text_secondary" />
+                    android:text="@string/sync_local_account_btn"
+                    android:layout_marginTop="4dp" />
+
+                <LinearLayout
+                    android:id="@+id/layoutSyncUnauthedFooter"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnOpenWelcomeAuth"
+                        style="@style/Widget.MaterialComponents.Button.TextButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/sync_open_login_btn"
+                        android:textSize="11sp"
+                        android:gravity="start|center_vertical"
+                        android:textColor="@color/text_secondary" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnToggleAdvancedOAuth"
+                        style="@style/Widget.MaterialComponents.Button.TextButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/sync_advanced_oauth"
+                        android:textSize="11sp"
+                        android:textColor="@color/text_secondary" />
+                </LinearLayout>
 
                 <LinearLayout
                     android:id="@+id/layoutSyncAuthedActions"
@@ -362,7 +388,15 @@
                         android:visibility="gone" />
 
                     <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnSyncPreview"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/sync_preview_btn"
+                        android:layout_marginBottom="6dp" />
+
+                    <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnSyncNow"
+                        style="@style/Widget.MaterialComponents.Button.OutlinedButton"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:text="@string/sync_now"
@@ -393,20 +427,12 @@
                             android:layout_marginEnd="6dp" />
 
                         <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnLockVault"
+                            android:id="@+id/btnLocalCheckpoints"
                             style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                            android:layout_width="wrap_content"
+                            android:layout_width="0dp"
                             android:layout_height="wrap_content"
-                            android:text="@string/sync_lock_vault"
-                            android:textSize="12sp"
-                            android:layout_marginEnd="6dp" />
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnLogoutSync"
-                            style="@style/Widget.MaterialComponents.Button.TextButton"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="@string/sync_logout"
+                            android:layout_weight="1"
+                            android:text="@string/sync_checkpoints_btn"
                             android:textSize="12sp" />
                     </LinearLayout>
 
@@ -415,6 +441,15 @@
                         android:layout_height="wrap_content"
                         android:orientation="horizontal"
                         android:layout_marginTop="4dp">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnLockVault"
+                            style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/sync_lock_vault"
+                            android:textSize="11sp"
+                            android:layout_marginEnd="6dp" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnChangeMasterPw"
@@ -434,6 +469,16 @@
                             android:text="@string/sync_devices_btn"
                             android:textSize="11sp" />
                     </LinearLayout>
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnLogoutSync"
+                        style="@style/Widget.MaterialComponents.Button.TextButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="end"
+                        android:text="@string/sync_logout"
+                        android:textSize="12sp"
+                        android:layout_marginTop="4dp" />
                 </LinearLayout>
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>

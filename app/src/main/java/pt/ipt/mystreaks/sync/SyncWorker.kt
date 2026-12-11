@@ -27,15 +27,54 @@ class SyncWorker(
         }
 
         return try {
-            val result = syncManager.syncNow()
+            val result = syncManager.syncNow(isBackground = true)
             if (result.conflictsCreated > 0) {
                 showConflictsNotification(result.conflictsCreated)
             }
+            Result.success()
+        } catch (_: SyncSafetyBrakeException) {
+            showSafetyBrakeNotification()
             Result.success()
         } catch (e: Exception) {
             // Retry transient network errors (e.g. Tailscale disconnected temporarily)
             Result.retry()
         }
+    }
+
+    private fun showSafetyBrakeNotification() {
+        val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channelId = "sync_conflicts_channel"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                channelId,
+                applicationContext.getString(R.string.sync_section_title),
+                NotificationManager.IMPORTANCE_HIGH
+            )
+            manager.createNotificationChannel(channel)
+        }
+
+        val intent = Intent(applicationContext, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(MainActivity.EXTRA_SHOW_SYNC_PREVIEW, true)
+        }
+        val pi = PendingIntent.getActivity(
+            applicationContext,
+            9502,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(applicationContext, channelId)
+            .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            .setContentTitle(applicationContext.getString(R.string.sync_safety_brake_title))
+            .setContentText(applicationContext.getString(R.string.sync_safety_brake_body))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(applicationContext.getString(R.string.sync_safety_brake_body)))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+
+        manager.notify(9502, notification)
     }
 
     private fun showConflictsNotification(count: Int) {

@@ -50,6 +50,10 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".ui.auth.WelcomeAuthActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
         <activity android:name=".ui.lists.EditListActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".ui.logs.LogsActivity" android:exported="false" />
         <activity android:name=".ui.medals.MedalsActivity" android:exported="false" />

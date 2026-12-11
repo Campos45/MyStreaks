@@ -13,22 +13,13 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.credentials.CredentialManager
-import androidx.credentials.CustomCredential
-import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
-import androidx.credentials.exceptions.GetCredentialException
-import androidx.credentials.exceptions.NoCredentialException
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.asLiveData
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import androidx.room.withTransaction
-import com.google.android.libraries.identity.googleid.GetGoogleIdOption
-import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
-import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -41,10 +32,12 @@ import pt.ipt.mystreaks.data.AppDatabase
 import pt.ipt.mystreaks.data.MyFullBackup
 import pt.ipt.mystreaks.data.model.Tag
 import pt.ipt.mystreaks.databinding.FragmentSettingsBinding
-import pt.ipt.mystreaks.sync.CryptoManager
+import pt.ipt.mystreaks.sync.GoogleSignInHelper
 import pt.ipt.mystreaks.sync.KeyBundleCheckResult
 import pt.ipt.mystreaks.sync.SyncManager
+import pt.ipt.mystreaks.ui.auth.VaultAuthDialogs
 import pt.ipt.mystreaks.ui.logs.LogsActivity
+import pt.ipt.mystreaks.ui.main.MainActivity
 import pt.ipt.mystreaks.ui.medals.MedalsActivity
 import pt.ipt.mystreaks.utils.AppPreferences
 import pt.ipt.mystreaks.utils.DateHelper
@@ -98,94 +91,7 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                     val input = requireContext().contentResolver.openInputStream(it)
                         ?: throw IllegalStateException("Não foi possível abrir o ficheiro.")
                     val json = InputStreamReader(input).use { reader -> reader.readText() }
-                    val backup = pt.ipt.mystreaks.data.BackupJsonParser.parse(json, gson)
-                    val now = System.currentTimeMillis()
-
-                    // 1. INSERE/ATUALIZA NA BASE DE DADOS COM SYNC_ID DETERMINÍSTICO
-                    database.withTransaction {
-                        backup.tags?.forEach { tag ->
-                            val types = if (tag.type.isBlank()) listOf("S", "T", "L") else listOf(tag.type)
-                            val multiType = types.size > 1
-                            for (t in types) {
-                                val sid = if (!multiType && tag.syncId.isNotBlank()) {
-                                    tag.syncId
-                                } else {
-                                    CryptoManager.deterministicSyncId("tag", "$t:${tag.name}")
-                                }
-                                val existing = database.tagDao().getTagBySyncId(sid)
-                                database.tagDao().upsert(
-                                    tag.copy(
-                                        id = existing?.id ?: 0,
-                                        type = t,
-                                        syncId = sid,
-                                        updatedAt = now,
-                                        deletedAt = null,
-                                        baseRevision = existing?.baseRevision ?: 0L,
-                                        isDirty = true
-                                    )
-                                )
-                            }
-                        }
-
-                        backup.tasks?.forEach { task ->
-                            val existing = database.taskDao().getTaskBySyncId(task.syncId)
-                            database.taskDao().upsert(
-                                task.copy(
-                                    id = existing?.id ?: 0,
-                                    updatedAt = now,
-                                    deletedAt = null,
-                                    baseRevision = existing?.baseRevision ?: 0L,
-                                    isDirty = true
-                                )
-                            )
-                        }
-
-                        backup.streaks?.forEach { streak ->
-                            val existing = database.streakDao().getStreakBySyncId(streak.syncId)
-                            database.streakDao().upsert(
-                                streak.copy(
-                                    id = existing?.id ?: 0,
-                                    updatedAt = now,
-                                    deletedAt = null,
-                                    baseRevision = existing?.baseRevision ?: 0L,
-                                    isDirty = true
-                                )
-                            )
-                        }
-
-                        backup.lists?.forEach { list ->
-                            val existing = database.myListDao().getListBySyncId(list.syncId)
-                            database.myListDao().upsert(
-                                list.copy(
-                                    id = existing?.id ?: 0,
-                                    updatedAt = now,
-                                    deletedAt = null,
-                                    baseRevision = existing?.baseRevision ?: 0L,
-                                    isDirty = true
-                                )
-                            )
-                        }
-
-                        backup.diaryEntries?.forEach { entry ->
-                            val existingByDate = database.diaryDao().getEntryByDateIncludingDeleted(entry.dateMillis)
-                            val existingBySync = database.diaryDao().getEntryBySyncId(entry.syncId)
-                            val resolvedSyncId = when {
-                                existingByDate != null -> existingByDate.syncId
-                                existingBySync != null && existingBySync.dateMillis != entry.dateMillis ->
-                                    java.util.UUID.randomUUID().toString()
-                                else -> entry.syncId
-                            }
-                            database.diaryDao().upsert(
-                                entry.copy(
-                                    syncId = resolvedSyncId,
-                                    updatedAt = now,
-                                    deletedAt = null,
-                                    baseRevision = existingByDate?.baseRevision ?: 0L,
-                                    isDirty = true
-                                )
-                            )
-                        }
-                    }
+                    syncManager.restoreBackupJson(json)
 
                     // 2. RECONSTRUIR OS ALARMES NO ANDROID USANDO OS IDs REAIS DA BD
                     val alarmManager = requireContext().getSystemService(android.content.Context.ALARM_SERVICE) as android.app.AlarmManager
@@ -311,6 +217,13 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
         binding.btnManageTagsLists.setInfoTooltip(R.string.tooltip_manage_tags)
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (_binding != null) {
+            refreshSyncUI()
+        }
+    }
+
     private fun setupSyncSection() {
         val store = syncManager.store
         binding.etSyncServerUrl.setText(store.getServerUrl())
@@ -332,6 +245,23 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
             startGoogleSignIn()
         }
 
+        binding.btnLocalAccountSignIn.setOnClickListener {
+            val typedUrl = binding.etSyncServerUrl.text?.toString()?.trim().orEmpty()
+            VaultAuthDialogs.showLocalAccountAuthDialog(
+                context = requireContext(),
+                scope = viewLifecycleOwner.lifecycleScope,
+                syncManager = syncManager,
+                serverUrl = typedUrl
+            ) { result ->
+                refreshSyncUI()
+                handleKeyBundleState(result)
+            }
+        }
+
+        binding.btnOpenWelcomeAuth.setOnClickListener {
+            (activity as? MainActivity)?.launchWelcomeLogin()
+        }
+
         binding.btnToggleAdvancedOAuth.setOnClickListener {
             val isVis = binding.tilServerUrl.visibility == View.VISIBLE
             binding.tilServerUrl.visibility = if (isVis) View.GONE else View.VISIBLE
@@ -339,7 +269,13 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
         }
 
         binding.btnUnlockVault.setOnClickListener {
-            showUnlockVaultDialog()
+            openUnlockVaultDialog()
+        }
+
+        binding.btnSyncPreview.setOnClickListener {
+            val url = binding.etSyncServerUrl.text?.toString()?.trim().orEmpty()
+            if (url.isNotBlank()) store.saveServerUrl(syncManager.normalizeServerUrl(url))
+            openSyncPreviewDialog()
         }
 
         binding.btnSyncNow.setOnClickListener {
@@ -358,6 +294,16 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
             showServerBackupsDialog()
         }
 
+        binding.btnLocalCheckpoints.setOnClickListener {
+            VaultAuthDialogs.showLocalCheckpointsDialog(
+                context = requireContext(),
+                scope = viewLifecycleOwner.lifecycleScope,
+                syncManager = syncManager
+            ) {
+                refreshSyncUI()
+            }
+        }
+
         binding.btnLockVault.setOnClickListener {
             store.lockVault()
             SyncManager.cancelPeriodicSync(requireContext())
@@ -371,6 +317,7 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                 SyncManager.cancelPeriodicSync(requireContext())
                 refreshSyncUI()
                 Toast.makeText(requireContext(), "Conta desligada.", Toast.LENGTH_SHORT).show()
+                (activity as? MainActivity)?.launchWelcomeLogin()
             }
         }
 
@@ -397,21 +344,25 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                 "Sincronização desligada"
             }
             binding.btnGoogleSignIn.visibility = View.VISIBLE
-            binding.btnToggleAdvancedOAuth.visibility = View.VISIBLE
+            binding.btnLocalAccountSignIn.visibility = View.VISIBLE
+            binding.layoutSyncUnauthedFooter.visibility = View.VISIBLE
             binding.layoutSyncAuthedActions.visibility = View.GONE
         } else {
-            val email = store.getEmail() ?: "Google"
+            val email = store.getEmail() ?: "Conta"
             val rev = store.getLastRevision()
             val vaultState = if (unlocked) "Cofre desbloqueado" else "Cofre bloqueado"
             val tlsWarn = if (store.getServerUrl().startsWith("http://")) " (HTTP)" else ""
             binding.tvSyncStatus.text = "$email • rev $rev • $vaultState$tlsWarn"
             binding.btnGoogleSignIn.visibility = View.GONE
+            binding.btnLocalAccountSignIn.visibility = View.GONE
             binding.tilServerUrl.visibility = View.GONE
             binding.tilGoogleClientId.visibility = View.GONE
-            binding.btnToggleAdvancedOAuth.visibility = View.GONE
+            binding.layoutSyncUnauthedFooter.visibility = View.GONE
             binding.layoutSyncAuthedActions.visibility = View.VISIBLE
             binding.btnUnlockVault.visibility = if (unlocked) View.GONE else View.VISIBLE
+            binding.btnSyncPreview.visibility = if (unlocked) View.VISIBLE else View.GONE
             binding.btnSyncNow.visibility = if (unlocked) View.VISIBLE else View.GONE
+            binding.btnLocalCheckpoints.visibility = if (unlocked) View.VISIBLE else View.GONE
             binding.btnLockVault.visibility = if (unlocked) View.VISIBLE else View.GONE
             binding.btnChangeMasterPw.visibility = if (unlocked) View.VISIBLE else View.GONE
         }
@@ -470,51 +421,15 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
 
         viewLifecycleOwner.lifecycleScope.launch {
             try {
-                val authIds = withContext(Dispatchers.IO) {
-                    syncManager.resolveAuthClientIds(serverUrl, manualClientId)
-                }
-                val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
-                val idToken = if (authIds.webClientId.isNotBlank()) {
-                    try {
-                        requestGoogleIdToken(authIds.webClientId)
-                    } catch (_: GetCredentialException) {
-                        null
-                    } catch (_: IllegalArgumentException) {
-                        null
-                    }
-                } else {
-                    null
-                }
-
-                val keyBundleState = if (idToken != null) {
-                    withContext(Dispatchers.IO) {
-                        syncManager.authenticateWithGoogle(serverUrl, idToken, deviceName)
-                    }
-                } else {
-                    // Sem Android SHA-1 registado ou Play Services falhou/cancelou:
-                    // usa Custom Tabs + PKCE (mesmo fluxo do Desktop, sem precisar de SHA-1)
-                    val pkceClientId = authIds.desktopClientId.ifBlank { authIds.webClientId }
-                    val pkce = pt.ipt.mystreaks.sync.LoopbackOAuthHelper.authorizeViaBrowser(
-                        requireContext(),
-                        pkceClientId
-                    )
-                    withContext(Dispatchers.IO) {
-                        syncManager.authenticateWithGoogleCode(
-                            serverUrl = serverUrl,
-                            code = pkce.code,
-                            codeVerifier = pkce.codeVerifier,
-                            redirectUri = pkce.redirectUri,
-                            deviceName = deviceName,
-                            clientId = pkce.usedClientId
-                        )
-                    }
-                }
+                val keyBundleState = GoogleSignInHelper.signInAndCheckVault(
+                    activity = requireActivity(),
+                    syncManager = syncManager,
+                    serverUrl = serverUrl,
+                    manualClientId = manualClientId
+                )
                 if (!isAdded) return@launch
                 refreshSyncUI()
-                when (keyBundleState) {
-                    is KeyBundleCheckResult.ExistingVault -> showUnlockVaultDialog()
-                    KeyBundleCheckResult.NoVaultOnServer -> showCreateVaultDialog()
-                }
+                handleKeyBundleState(keyBundleState)
             } catch (e: GetCredentialCancellationException) {
                 Toast.makeText(requireContext(), "Login cancelado.", Toast.LENGTH_SHORT).show()
             } catch (e: pt.ipt.mystreaks.sync.ServerTlsException) {
@@ -525,6 +440,54 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                 if (_binding != null) binding.btnGoogleSignIn.isEnabled = true
             }
         }
+    }
+
+    private fun handleKeyBundleState(keyBundleState: KeyBundleCheckResult) {
+        when (keyBundleState) {
+            is KeyBundleCheckResult.ExistingVault -> openUnlockVaultDialog()
+            KeyBundleCheckResult.NoVaultOnServer -> {
+                VaultAuthDialogs.showCreateVaultDialog(
+                    context = requireContext(),
+                    scope = viewLifecycleOwner.lifecycleScope,
+                    syncManager = syncManager
+                ) {
+                    refreshSyncUI()
+                    SyncManager.enqueuePeriodicSync(requireContext())
+                    openSyncPreviewDialog()
+                }
+            }
+        }
+    }
+
+    private fun openUnlockVaultDialog() {
+        VaultAuthDialogs.showUnlockVaultDialog(
+            context = requireContext(),
+            scope = viewLifecycleOwner.lifecycleScope,
+            syncManager = syncManager
+        ) {
+            refreshSyncUI()
+            SyncManager.enqueuePeriodicSync(requireContext())
+            openSyncPreviewDialog()
+        }
+    }
+
+    private fun openSyncPreviewDialog() {
+        SyncPreviewDialog.show(
+            context = requireContext(),
+            scope = viewLifecycleOwner.lifecycleScope,
+            syncManager = syncManager,
+            onSynced = { res ->
+                refreshSyncUI()
+                Toast.makeText(
+                    requireContext(),
+                    "Sync: ${res.pushed} enviados, ${res.pulled} recebidos, ${res.conflictsCreated} conflito(s).",
+                    Toast.LENGTH_LONG
+                ).show()
+                if (res.conflictsCreated > 0) {
+                    openConflictsDialog()
+                }
+            }
+        )
     }
 
     private fun showLoginErrorDialog(
@@ -559,144 +522,6 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
             }
         }
         builder.show()
-    }
-
-    private suspend fun requestGoogleIdToken(webClientId: String): String {
-        val credentialManager = CredentialManager.create(requireContext())
-        val googleIdOption = GetGoogleIdOption.Builder()
-            .setFilterByAuthorizedAccounts(false)
-            .setServerClientId(webClientId)
-            .setAutoSelectEnabled(false)
-            .build()
-
-        val request = GetCredentialRequest.Builder()
-            .addCredentialOption(googleIdOption)
-            .build()
-
-        val result = credentialManager.getCredential(requireActivity(), request)
-
-        val credential = result.credential
-        if (credential is CustomCredential &&
-            credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
-        ) {
-            return GoogleIdTokenCredential.createFrom(credential.data).idToken
-        }
-        throw IllegalStateException("Credencial Google inesperada.")
-    }
-
-    private fun showUnlockVaultDialog() {
-        val ctx = requireContext()
-        val container = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(48, 24, 48, 8)
-        }
-        val etSecret = EditText(ctx).apply {
-            hint = "Master Password"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        }
-        val cbRecovery = CheckBox(ctx).apply {
-            text = "Usar Recovery Key em vez da Master Password"
-        }
-        val etNewPw = EditText(ctx).apply {
-            hint = "Nova Master Password (opcional, 8+ chars)"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            visibility = View.GONE
-        }
-        cbRecovery.setOnCheckedChangeListener { _, isChecked ->
-            etSecret.hint = if (isChecked) "Recovery Key (XXXX-XXXX-...)" else "Master Password"
-            etSecret.inputType = if (isChecked) {
-                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
-            } else {
-                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            }
-            etNewPw.visibility = if (isChecked) View.VISIBLE else View.GONE
-        }
-
-        container.addView(etSecret)
-        container.addView(cbRecovery)
-        container.addView(etNewPw)
-
-        MaterialAlertDialogBuilder(ctx)
-            .setTitle("Desbloquear Cofre E2EE")
-            .setMessage("Introduz a mesma Master Password (ou Recovery Key) usada na app Desktop para obter a DEK.")
-            .setView(container)
-            .setPositiveButton("Desbloquear") { _, _ ->
-                val secret = etSecret.text.toString()
-                val useRecovery = cbRecovery.isChecked
-                val newPw = etNewPw.text.toString().takeIf { useRecovery && it.isNotBlank() }
-
-                viewLifecycleOwner.lifecycleScope.launch {
-                    try {
-                        withContext(Dispatchers.IO) {
-                            if (useRecovery) {
-                                syncManager.unlockWithRecoveryKey(secret, newPw)
-                            } else {
-                                syncManager.unlockWithMasterPassword(secret)
-                            }
-                        }
-                        refreshSyncUI()
-                        Toast.makeText(ctx, "Cofre desbloqueado! A sincronizar...", Toast.LENGTH_SHORT).show()
-                        performSyncNow()
-                    } catch (e: Exception) {
-                        Toast.makeText(ctx, "Erro: ${e.message}", Toast.LENGTH_LONG).show()
-                    }
-                }
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
-    }
-
-    private fun showCreateVaultDialog() {
-        val ctx = requireContext()
-        val container = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(48, 24, 48, 8)
-        }
-        val etPw = EditText(ctx).apply {
-            hint = "Master Password (mínimo 8 caracteres)"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        }
-        val etConfirm = EditText(ctx).apply {
-            hint = "Confirmar Master Password"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        }
-        container.addView(etPw)
-        container.addView(etConfirm)
-
-        MaterialAlertDialogBuilder(ctx)
-            .setTitle("Criar Cofre E2EE")
-            .setMessage("Ainda não existe cofre no servidor para esta conta. Cria a tua Master Password Zero-Knowledge.")
-            .setView(container)
-            .setPositiveButton("Criar") { _, _ ->
-                val pw = etPw.text.toString()
-                val confirm = etConfirm.text.toString()
-                if (pw.length < 8) {
-                    Toast.makeText(ctx, "A password deve ter pelo menos 8 caracteres.", Toast.LENGTH_SHORT).show()
-                    return@setPositiveButton
-                }
-                if (pw != confirm) {
-                    Toast.makeText(ctx, "As passwords não coincidem.", Toast.LENGTH_SHORT).show()
-                    return@setPositiveButton
-                }
-                viewLifecycleOwner.lifecycleScope.launch {
-                    try {
-                        val rk = withContext(Dispatchers.IO) {
-                            syncManager.setupNewVault(pw)
-                        }
-                        refreshSyncUI()
-                        MaterialAlertDialogBuilder(ctx)
-                            .setTitle("Guarda a tua Recovery Key")
-                            .setMessage("Se perderes a Master Password, esta chave é a única forma de recuperar os teus dados:\n\n$rk")
-                            .setPositiveButton("Já guardei") { _, _ -> performSyncNow() }
-                            .setCancelable(false)
-                            .show()
-                    } catch (e: Exception) {
-                        Toast.makeText(ctx, "Erro: ${e.message}", Toast.LENGTH_LONG).show()
-                    }
-                }
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
     }
 
     private fun performSyncNow() {

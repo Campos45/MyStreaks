@@ -41,12 +41,27 @@ class SyncVaultStore(context: Context) {
         prefs.edit().putLong(KEY_LAST_REVISION, revision).apply()
     }
 
-    fun saveAuthSession(accessToken: String, refreshToken: String, email: String) {
+    fun saveAuthSession(
+        accessToken: String,
+        refreshToken: String,
+        email: String,
+        authType: String = getAuthType()
+    ) {
         prefs.edit()
             .putString(KEY_ACCESS_TOKEN_ENC, encryptWithKeystore(accessToken.toByteArray(StandardCharsets.UTF_8)))
             .putString(KEY_REFRESH_TOKEN_ENC, encryptWithKeystore(refreshToken.toByteArray(StandardCharsets.UTF_8)))
             .putString(KEY_EMAIL, email)
+            .putString(KEY_AUTH_TYPE, authType)
+            .putBoolean(KEY_OFFLINE_MODE, false)
             .apply()
+    }
+
+    fun getAuthType(): String = prefs.getString(KEY_AUTH_TYPE, "google") ?: "google"
+
+    fun isOfflineModeChosen(): Boolean = prefs.getBoolean(KEY_OFFLINE_MODE, false)
+
+    fun setOfflineModeChosen(chosen: Boolean) {
+        prefs.edit().putBoolean(KEY_OFFLINE_MODE, chosen).apply()
     }
 
     fun getAccessToken(): String? {
@@ -93,6 +108,8 @@ class SyncVaultStore(context: Context) {
             .remove(KEY_ACCESS_TOKEN_ENC)
             .remove(KEY_REFRESH_TOKEN_ENC)
             .remove(KEY_EMAIL)
+            .remove(KEY_AUTH_TYPE)
+            .remove(KEY_OFFLINE_MODE)
             .remove(KEY_DEK_ENC)
             .remove(KEY_VAULT_CONFIG)
             .remove(KEY_LAST_REVISION)
@@ -151,6 +168,8 @@ class SyncVaultStore(context: Context) {
         private const val KEY_ACCESS_TOKEN_ENC = "access_token_enc"
         private const val KEY_REFRESH_TOKEN_ENC = "refresh_token_enc"
         private const val KEY_EMAIL = "email"
+        private const val KEY_AUTH_TYPE = "auth_type"
+        private const val KEY_OFFLINE_MODE = "offline_mode_chosen"
         private const val KEY_LAST_REVISION = "last_revision"
         private const val KEY_VAULT_CONFIG = "vault_config"
         private const val KEY_DEK_ENC = "dek_enc"

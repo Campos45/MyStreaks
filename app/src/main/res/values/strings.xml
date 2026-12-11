@@ -182,4 +182,10 @@
     <string name="sync_conflict_action_merge">Ação: Unir histórico de dias (sem perdas)</string>
     <string name="sync_change_master_pw">Alterar Master Password</string>
     <string name="sync_devices_btn">Dispositivos</string>
+    <string name="sync_preview_btn">Pré-visualizar &amp; Sincronizar</string>
+    <string name="sync_checkpoints_btn">Pontos de Restauro</string>
+    <string name="sync_open_login_btn">Abrir ecrã inicial de Login / Conta</string>
+    <string name="sync_local_account_btn">Conta no Servidor (Criar / Entrar)</string>
+    <string name="sync_safety_brake_title">Proteção Anti-Regressão MyStreaks</string>
+    <string name="sync_safety_brake_body">Sincronização automática pausada: o servidor tem dados mais antigos ou várias eliminações. Toca para pré-visualizar.</string>
 </resources>

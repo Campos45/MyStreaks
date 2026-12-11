@@ -28,11 +28,18 @@ data class GoogleCodeAuthRequest(
     val clientId: String? = null
 )
 
+data class LocalAuthRequest(
+    val username: String,
+    val password: String,
+    val deviceName: String
+)
+
 data class AuthConfigResponse(
     val googleClientId: String = "",
     val desktopClientId: String = "",
     val androidClientId: String = "",
-    val hasClientSecret: Boolean = false
+    val hasClientSecret: Boolean = false,
+    val localRegistrationEnabled: Boolean = false
 )
 
 data class RefreshRequest(
@@ -71,7 +78,18 @@ data class PushRecordDto(
 )
 
 data class PushRequest(
-    val records: List<PushRecordDto>
+    val records: List<PushRecordDto>,
+    val deviceName: String? = null,
+    val forceOverwriteOlder: Boolean = false
+)
+
+data class SyncSummaryResponse(
+    val latestRevision: Long = 0L,
+    val lastSyncAt: Long? = null,
+    val lastSyncDevice: String? = null,
+    val totalRecords: Long = 0L,
+    val activeRecords: Long = 0L,
+    val deletedRecords: Long = 0L
 )
 
 data class AppliedRecordDto(
@@ -159,6 +177,12 @@ interface SyncApiService {
     @POST("auth/google-code")
     suspend fun authGoogleCode(@Body body: GoogleCodeAuthRequest): Response<AuthResponse>
 
+    @POST("auth/register")
+    suspend fun registerLocal(@Body body: LocalAuthRequest): Response<AuthResponse>
+
+    @POST("auth/login")
+    suspend fun loginLocal(@Body body: LocalAuthRequest): Response<AuthResponse>
+
     @POST("auth/refresh")
     suspend fun refresh(@Body body: RefreshRequest): Response<AuthResponse>
 
@@ -192,6 +216,9 @@ interface SyncApiService {
         @Header("Authorization") bearer: String,
         @Body body: PushRequest
     ): Response<PushResponse>
+
+    @GET("sync/summary")
+    suspend fun getSyncSummary(@Header("Authorization") bearer: String): Response<SyncSummaryResponse>
 
     @GET("sync/pull")
     suspend fun pull(

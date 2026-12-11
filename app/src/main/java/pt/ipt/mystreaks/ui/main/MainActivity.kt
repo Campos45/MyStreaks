@@ -1,24 +1,32 @@
 package pt.ipt.mystreaks.ui.main
 
+import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.lifecycleScope
 import androidx.viewpager2.adapter.FragmentStateAdapter
-import androidx.viewpager2.widget.ViewPager2
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.google.android.material.tabs.TabLayoutMediator
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import pt.ipt.mystreaks.R
 import pt.ipt.mystreaks.databinding.ActivityMainBinding
 import pt.ipt.mystreaks.services.DiaryAlarmReceiver
 import pt.ipt.mystreaks.services.StreakWorker
 import pt.ipt.mystreaks.sync.SyncManager
+import pt.ipt.mystreaks.ui.auth.WelcomeAuthActivity
 import pt.ipt.mystreaks.ui.diary.DiaryFragment
 import pt.ipt.mystreaks.ui.lists.ListsFragment
 import pt.ipt.mystreaks.ui.settings.SettingsFragment
+import pt.ipt.mystreaks.ui.settings.SyncPreviewDialog
 import pt.ipt.mystreaks.ui.streak.StreaksFragment
 import pt.ipt.mystreaks.ui.tasks.TasksFragment
 import pt.ipt.mystreaks.ui.week.WeekFragment
@@ -29,6 +37,19 @@ import java.util.concurrent.TimeUnit
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
+    private lateinit var syncManager: SyncManager
+
+    private val welcomeAuthLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val isAuthed = result.data?.getBooleanExtra(WelcomeAuthActivity.EXTRA_AUTHENTICATED, false) == true
+            if (isAuthed && syncManager.store.isAuthenticated() && syncManager.store.isVaultUnlocked()) {
+                SyncManager.enqueuePeriodicSync(this)
+                openSyncPreviewPrompt()
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // Aplicar modo escuro e idioma guardados antes de inflar a UI
@@ -63,9 +84,20 @@ class MainActivity : AppCompatActivity() {
         DiaryAlarmReceiver.scheduleDailyReminder(this)
 
         // Agendar sincronização E2EE periódica (se autenticado e desbloqueado)
+        syncManager = SyncManager(this)
         SyncManager.registerAppContext(this)
-        SyncManager.enqueuePeriodicSync(this)
-        SyncManager.triggerOneTimeSync(this)
+
+        val wantsPreviewFromNotif = intent?.getBooleanExtra(EXTRA_SHOW_SYNC_PREVIEW, false) == true
+        if (!syncManager.store.isAuthenticated() && !syncManager.store.isOfflineModeChosen()) {
+            welcomeAuthLauncher.launch(Intent(this, WelcomeAuthActivity::class.java))
+        } else if (syncManager.store.isAuthenticated() && syncManager.store.isVaultUnlocked()) {
+            SyncManager.enqueuePeriodicSync(this)
+            if (wantsPreviewFromNotif) {
+                openSyncPreviewPrompt()
+            } else {
+                checkStartupSyncPreview()
+            }
+        }
 
         // Configurar ViewPager2 para swipe horizontal entre os 6 separadores
         binding.viewPager.adapter = MainPagerAdapter(this)
@@ -116,6 +148,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun handleOpenTabIntent(intent: Intent?) {
         if (intent == null) return
+        if (intent.getBooleanExtra(EXTRA_SHOW_SYNC_PREVIEW, false) &&
+            syncManager.store.isAuthenticated() &&
+            syncManager.store.isVaultUnlocked()
+        ) {
+            openSyncPreviewPrompt()
+        }
         val tab = intent.getIntExtra(EXTRA_OPEN_TAB, -1).let {
             if (it != -1) it else intent.getStringExtra(EXTRA_OPEN_TAB)?.toIntOrNull() ?: -1
         }
@@ -147,6 +185,36 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    fun launchWelcomeLogin() {
+        welcomeAuthLauncher.launch(Intent(this, WelcomeAuthActivity::class.java))
+    }
+
+    fun openSyncPreviewPrompt() {
+        SyncPreviewDialog.show(
+            context = this,
+            scope = lifecycleScope,
+            syncManager = syncManager,
+            onSynced = { res ->
+                Toast.makeText(
+                    this,
+                    "Sync: ${res.pushed} enviados, ${res.pulled} recebidos, ${res.conflictsCreated} conflito(s).",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        )
+    }
+
+    private fun checkStartupSyncPreview() {
+        lifecycleScope.launch {
+            val preview = runCatching {
+                withContext(Dispatchers.IO) { syncManager.previewSync() }
+            }.getOrNull() ?: return@launch
+            if (!isFinishing && !isDestroyed && preview.hasPendingChanges()) {
+                openSyncPreviewPrompt()
+            }
+        }
+    }
+
     private class MainPagerAdapter(activity: FragmentActivity) : FragmentStateAdapter(activity) {
         override fun getItemCount(): Int = 6
 
@@ -166,6 +234,7 @@ class MainActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_OPEN_TAB = "EXTRA_OPEN_TAB"
         const val EXTRA_ACTION = "EXTRA_ACTION"
+        const val EXTRA_SHOW_SYNC_PREVIEW = "EXTRA_SHOW_SYNC_PREVIEW"
         const val ACTION_NEW_STREAK = "ACTION_NEW_STREAK"
         const val ACTION_NEW_TASK = "ACTION_NEW_TASK"
         const val ACTION_NEW_LIST = "ACTION_NEW_LIST"

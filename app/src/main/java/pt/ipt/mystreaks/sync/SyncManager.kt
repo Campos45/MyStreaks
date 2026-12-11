@@ -3,6 +3,7 @@ package pt.ipt.mystreaks.sync
 import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import androidx.room.withTransaction
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -11,13 +12,19 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import com.google.gson.Gson
+import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import pt.ipt.mystreaks.data.AppDatabase
+import pt.ipt.mystreaks.data.BackupJsonParser
+import pt.ipt.mystreaks.data.MyFullBackup
 import pt.ipt.mystreaks.data.model.SyncConflict
 import pt.ipt.mystreaks.widget.DiaryWidgetProvider
 import retrofit2.Response
+import java.io.File
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 data class SyncResult(
@@ -102,6 +109,21 @@ class SyncManager(private val context: Context) {
         return resolveAuthClientIds(serverUrl, overrideClientId).webClientId
     }
 
+    private suspend fun fetchKeyBundleAfterAuth(api: SyncApiService, accessToken: String): KeyBundleCheckResult {
+        val bundleResp = api.getKeyBundle("Bearer $accessToken")
+        return when {
+            bundleResp.isSuccessful && bundleResp.body() != null -> {
+                val cfg = bundleResp.body()!!
+                store.saveVaultConfig(cfg)
+                KeyBundleCheckResult.ExistingVault(cfg)
+            }
+            bundleResp.code() == 404 -> KeyBundleCheckResult.NoVaultOnServer
+            else -> throw IllegalStateException(
+                "Erro ao verificar cofre no servidor (${bundleResp.code()})"
+            )
+        }
+    }
+
     suspend fun authenticateWithGoogle(
         serverUrl: String,
         idToken: String,
@@ -121,20 +143,34 @@ class SyncManager(private val context: Context) {
         }
 
         val auth = authResp.body()!!
-        store.saveAuthSession(auth.accessToken, auth.refreshToken, auth.email)
+        store.saveAuthSession(auth.accessToken, auth.refreshToken, auth.email, authType = "google")
+        return fetchKeyBundleAfterAuth(api, auth.accessToken)
+    }
 
-        val bundleResp = api.getKeyBundle("Bearer ${auth.accessToken}")
-        return when {
-            bundleResp.isSuccessful && bundleResp.body() != null -> {
-                val cfg = bundleResp.body()!!
-                store.saveVaultConfig(cfg)
-                KeyBundleCheckResult.ExistingVault(cfg)
-            }
-            bundleResp.code() == 404 -> KeyBundleCheckResult.NoVaultOnServer
-            else -> throw IllegalStateException(
-                "Erro ao verificar cofre no servidor (${bundleResp.code()})"
-            )
+    suspend fun authenticateLocalAccount(
+        serverUrl: String,
+        username: String,
+        password: String,
+        isRegister: Boolean,
+        deviceName: String
+    ): KeyBundleCheckResult {
+        val baseUrl = normalizeServerUrl(serverUrl)
+        require(baseUrl.startsWith("http://") || baseUrl.startsWith("https://")) {
+            "URL do servidor deve começar por http:// ou https://"
         }
+        store.saveServerUrl(baseUrl)
+
+        val api = SyncApiService.create(baseUrl)
+        val req = LocalAuthRequest(username.trim(), password, deviceName)
+        val authResp = if (isRegister) api.registerLocal(req) else api.loginLocal(req)
+        if (!authResp.isSuccessful || authResp.body() == null) {
+            val err = authResp.errorBody()?.string().orEmpty()
+            throw IllegalStateException("Falha na conta local: ${err.ifBlank { authResp.message() }}")
+        }
+
+        val auth = authResp.body()!!
+        store.saveAuthSession(auth.accessToken, auth.refreshToken, auth.email, authType = "local")
+        return fetchKeyBundleAfterAuth(api, auth.accessToken)
     }
 
     suspend fun fetchServerKeyBundle(): KeyBundleCheckResult {
@@ -282,120 +318,395 @@ class SyncManager(private val context: Context) {
         }
 
         val auth = authResp.body()!!
-        store.saveAuthSession(auth.accessToken, auth.refreshToken, auth.email)
+        store.saveAuthSession(auth.accessToken, auth.refreshToken, auth.email, authType = "google")
+        return fetchKeyBundleAfterAuth(api, auth.accessToken)
+    }
 
-        val bundleResp = api.getKeyBundle("Bearer ${auth.accessToken}")
-        return when {
-            bundleResp.isSuccessful && bundleResp.body() != null -> {
-                val cfg = bundleResp.body()!!
-                store.saveVaultConfig(cfg)
-                KeyBundleCheckResult.ExistingVault(cfg)
+    private fun checkpointsDir(): File = File(appContext.filesDir, "checkpoints")
+
+    suspend fun exportBackupJson(): String {
+        val streaks = db.streakDao().getAllStreaksSync()
+        val tasks = db.taskDao().getAllTasksSync()
+        val lists = db.myListDao().getAllListsSync()
+        val tags = db.tagDao().getAllTagsSyncList()
+        val diaryEntries = db.diaryDao().getAllEntriesSync()
+        return Gson().toJson(MyFullBackup(streaks, tasks, lists, tags, diaryEntries))
+    }
+
+    suspend fun restoreBackupJson(json: String): ImportStats {
+        val gson = Gson()
+        val backup = BackupJsonParser.parse(json, gson)
+        val now = System.currentTimeMillis()
+        var tagCount = 0
+        var taskCount = 0
+        var streakCount = 0
+        var listCount = 0
+        var diaryCount = 0
+
+        db.withTransaction {
+            backup.tags?.forEach { tag ->
+                val types = if (tag.type.isBlank()) listOf("S", "T", "L") else listOf(tag.type)
+                val multiType = types.size > 1
+                for (t in types) {
+                    val sid = if (!multiType && tag.syncId.isNotBlank()) {
+                        tag.syncId
+                    } else {
+                        CryptoManager.deterministicSyncId("tag", "$t:${tag.name}")
+                    }
+                    val existing = db.tagDao().getTagBySyncId(sid)
+                    db.tagDao().upsert(
+                        tag.copy(
+                            id = existing?.id ?: 0,
+                            type = t,
+                            syncId = sid,
+                            updatedAt = now,
+                            deletedAt = null,
+                            baseRevision = existing?.baseRevision ?: 0L,
+                            isDirty = true
+                        )
+                    )
+                    tagCount++
+                }
             }
-            bundleResp.code() == 404 -> KeyBundleCheckResult.NoVaultOnServer
-            else -> throw IllegalStateException(
-                "Erro ao verificar cofre no servidor (${bundleResp.code()})"
-            )
+
+            backup.tasks?.forEach { task ->
+                val existing = db.taskDao().getTaskBySyncId(task.syncId)
+                db.taskDao().upsert(
+                    task.copy(
+                        id = existing?.id ?: 0,
+                        updatedAt = now,
+                        deletedAt = null,
+                        baseRevision = existing?.baseRevision ?: 0L,
+                        isDirty = true
+                    )
+                )
+                taskCount++
+            }
+
+            backup.streaks?.forEach { streak ->
+                val existing = db.streakDao().getStreakBySyncId(streak.syncId)
+                db.streakDao().upsert(
+                    streak.copy(
+                        id = existing?.id ?: 0,
+                        updatedAt = now,
+                        deletedAt = null,
+                        baseRevision = existing?.baseRevision ?: 0L,
+                        isDirty = true
+                    )
+                )
+                streakCount++
+            }
+
+            backup.lists?.forEach { list ->
+                val existing = db.myListDao().getListBySyncId(list.syncId)
+                db.myListDao().upsert(
+                    list.copy(
+                        id = existing?.id ?: 0,
+                        updatedAt = now,
+                        deletedAt = null,
+                        baseRevision = existing?.baseRevision ?: 0L,
+                        isDirty = true
+                    )
+                )
+                listCount++
+            }
+
+            backup.diaryEntries?.forEach { entry ->
+                val existingByDate = db.diaryDao().getEntryByDateIncludingDeleted(entry.dateMillis)
+                val existingBySync = db.diaryDao().getEntryBySyncId(entry.syncId)
+                val resolvedSyncId = when {
+                    existingByDate != null -> existingByDate.syncId
+                    existingBySync != null && existingBySync.dateMillis != entry.dateMillis ->
+                        UUID.randomUUID().toString()
+                    else -> entry.syncId
+                }
+                db.diaryDao().upsert(
+                    entry.copy(
+                        syncId = resolvedSyncId,
+                        updatedAt = now,
+                        deletedAt = null,
+                        baseRevision = existingByDate?.baseRevision ?: 0L,
+                        isDirty = true
+                    )
+                )
+                diaryCount++
+            }
+        }
+        return ImportStats(tagCount, streakCount, taskCount, listCount, diaryCount)
+    }
+
+    suspend fun saveLocalCheckpoint(reason: String): LocalCheckpointInfo {
+        val dek = store.loadDek() ?: throw IllegalStateException("Cofre E2EE bloqueado.")
+        try {
+            return saveLocalCheckpointWithDek(dek, reason)
+        } finally {
+            dek.fill(0)
         }
     }
 
-    suspend fun syncNow(): SyncResult = syncMutex.withLock {
+    private suspend fun saveLocalCheckpointWithDek(dek: ByteArray, reason: String): LocalCheckpointInfo {
+        val dir = checkpointsDir()
+        if (!dir.exists()) dir.mkdirs()
+        val json = exportBackupJson()
+        val cipher = CryptoManager.encryptE2eePayload(dek, json)
+        val now = System.currentTimeMillis()
+        val id = "cp_$now"
+        val obj = JsonObject().apply {
+            addProperty("id", id)
+            addProperty("createdAt", now)
+            addProperty("reason", reason)
+            addProperty("ciphertextB64", cipher)
+        }
+        val file = File(dir, "$id.json")
+        val content = obj.toString()
+        file.writeText(content)
+
+        val all = listLocalCheckpoints()
+        if (all.size > 5) {
+            all.drop(5).forEach { old ->
+                File(dir, "${old.id}.json").delete()
+            }
+        }
+        return LocalCheckpointInfo(id, now, reason, file.length())
+    }
+
+    fun listLocalCheckpoints(): List<LocalCheckpointInfo> {
+        val dir = checkpointsDir()
+        if (!dir.exists()) return emptyList()
+        val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: return emptyList()
+        return files.mapNotNull { f ->
+            runCatching {
+                val obj = JsonParser.parseString(f.readText()).asJsonObject
+                val id = obj.get("id")?.asString ?: return@mapNotNull null
+                val createdAt = obj.get("createdAt")?.asLong ?: 0L
+                val reason = obj.get("reason")?.asString ?: "Pré-sincronização"
+                LocalCheckpointInfo(id, createdAt, reason, f.length())
+            }.getOrNull()
+        }.sortedByDescending { it.createdAt }
+    }
+
+    suspend fun restoreLocalCheckpoint(id: String): ImportStats {
+        require(!id.contains("/") && !id.contains("\\") && !id.contains("..")) {
+            "Identificador de checkpoint inválido."
+        }
+        val dek = store.loadDek() ?: throw IllegalStateException("Cofre E2EE bloqueado.")
+        try {
+            val file = File(checkpointsDir(), "$id.json")
+            if (!file.exists()) throw IllegalStateException("Checkpoint não encontrado.")
+            val obj = JsonParser.parseString(file.readText()).asJsonObject
+            val cipher = obj.get("ciphertextB64")?.asString
+                ?: throw IllegalStateException("Checkpoint corrompido.")
+            val plain = CryptoManager.decryptE2eePayload(dek, cipher)
+            if (countActiveLocalRecords() > 0) {
+                runCatching { saveLocalCheckpointWithDek(dek, "Antes de restaurar checkpoint") }
+            }
+            return restoreBackupJson(plain)
+        } finally {
+            dek.fill(0)
+        }
+    }
+
+    private suspend fun countActiveLocalRecords(): Int {
+        return db.streakDao().getAllStreaksSync().count { it.deletedAt == null } +
+            db.taskDao().getAllTasksSync().count { it.deletedAt == null } +
+            db.myListDao().getAllListsSync().count { it.deletedAt == null } +
+            db.tagDao().getAllTagsSyncList().count { it.deletedAt == null } +
+            db.diaryDao().getAllEntriesSync().count { it.deletedAt == null }
+    }
+
+    private data class LocalMetaState(
+        val updatedAt: Long,
+        val deletedAt: Long?,
+        val isDirty: Boolean
+    )
+
+    private suspend fun readLocalMetaState(entityType: String, syncId: String): LocalMetaState? {
+        return when (entityType) {
+            "streak" -> db.streakDao().getStreakBySyncId(syncId)?.let { LocalMetaState(it.updatedAt, it.deletedAt, it.isDirty) }
+            "task" -> db.taskDao().getTaskBySyncId(syncId)?.let { LocalMetaState(it.updatedAt, it.deletedAt, it.isDirty) }
+            "list" -> db.myListDao().getListBySyncId(syncId)?.let { LocalMetaState(it.updatedAt, it.deletedAt, it.isDirty) }
+            "tag" -> db.tagDao().getTagBySyncId(syncId)?.let { LocalMetaState(it.updatedAt, it.deletedAt, it.isDirty) }
+            "diary" -> db.diaryDao().getEntryBySyncId(syncId)?.let { LocalMetaState(it.updatedAt, it.deletedAt, it.isDirty) }
+            else -> null
+        }
+    }
+
+    private data class DirtyCollected(
+        val dirtyMap: Map<Pair<String, String>, Pair<Long, String>>,
+        val pushRecords: List<PushRecordDto>,
+        val previewItems: List<SyncPreviewItem>
+    )
+
+    private suspend fun collectDirtyRecords(dek: ByteArray?): DirtyCollected {
+        val dirtyMap = mutableMapOf<Pair<String, String>, Pair<Long, String>>()
+        val pushRecords = mutableListOf<PushRecordDto>()
+        val previewItems = mutableListOf<SyncPreviewItem>()
+
+        fun addEntity(
+            entityType: String,
+            syncId: String,
+            baseRev: Long,
+            updatedAt: Long,
+            deletedAt: Long?,
+            json: String
+        ) {
+            dirtyMap[entityType to syncId] = updatedAt to json
+            if (dek != null) {
+                pushRecords.add(
+                    PushRecordDto(
+                        entityType = entityType,
+                        syncId = syncId,
+                        baseRevision = baseRev,
+                        ciphertextB64 = CryptoManager.encryptE2eePayload(dek, json),
+                        updatedAt = updatedAt,
+                        deletedAt = deletedAt
+                    )
+                )
+            }
+            val (label, sum) = SyncPreviewAnalyzer.extractLabelAndSummary(entityType, json, syncId, deletedAt)
+            previewItems.add(
+                SyncPreviewItem(
+                    entityType = entityType,
+                    syncId = syncId,
+                    label = label,
+                    action = "push_local",
+                    updatedAt = updatedAt,
+                    localUpdatedAt = updatedAt,
+                    deletedAt = deletedAt,
+                    isOlderThanLocal = false,
+                    summary = "A enviar: $sum"
+                )
+            )
+        }
+
+        for (s in db.streakDao().getDirtyStreaks()) {
+            addEntity("streak", s.syncId, s.baseRevision, s.updatedAt, s.deletedAt, SyncPayloadMapper.streakToJson(s))
+        }
+        for (t in db.taskDao().getDirtyTasks()) {
+            addEntity("task", t.syncId, t.baseRevision, t.updatedAt, t.deletedAt, SyncPayloadMapper.taskToJson(t))
+        }
+        for (l in db.myListDao().getDirtyLists()) {
+            addEntity("list", l.syncId, l.baseRevision, l.updatedAt, l.deletedAt, SyncPayloadMapper.listToJson(l))
+        }
+        for (tg in db.tagDao().getDirtyTags()) {
+            addEntity("tag", tg.syncId, tg.baseRevision, tg.updatedAt, tg.deletedAt, SyncPayloadMapper.tagToJson(tg))
+        }
+        for (d in db.diaryDao().getDirtyEntries()) {
+            addEntity("diary", d.syncId, d.baseRevision, d.updatedAt, d.deletedAt, SyncPayloadMapper.diaryToJson(d))
+        }
+
+        return DirtyCollected(dirtyMap, pushRecords, previewItems)
+    }
+
+    private data class DecryptedPullRecord(
+        val entityType: String,
+        val syncId: String,
+        val revision: Long,
+        val entityJson: String,
+        val updatedAt: Long,
+        val deletedAt: Long?
+    )
+
+    private suspend fun pullAllSince(
+        baseUrl: String,
+        api: SyncApiService,
+        dek: ByteArray,
+        initialSinceRev: Long
+    ): Pair<List<DecryptedPullRecord>, Long> {
+        var sinceRev = initialSinceRev
+        var latestServerRev = initialSinceRev
+        var finalCursor = initialSinceRev
+        val list = mutableListOf<DecryptedPullRecord>()
+
+        while (true) {
+            val pullResp = executeWithRefresh(baseUrl, api) { bearer ->
+                api.pull(bearer, sinceRev, 200)
+            }
+            if (!pullResp.isSuccessful || pullResp.body() == null) {
+                val err = pullResp.errorBody()?.string().orEmpty()
+                throw IllegalStateException("Erro no servidor (/sync/pull): ${err.ifBlank { pullResp.message() }}")
+            }
+            val pullBody = pullResp.body()!!
+            latestServerRev = pullBody.latestRevision
+
+            for (item in pullBody.records) {
+                val plain = CryptoManager.decryptE2eePayload(dek, item.ciphertextB64)
+                list.add(
+                    DecryptedPullRecord(
+                        entityType = item.entityType,
+                        syncId = item.syncId,
+                        revision = item.revision,
+                        entityJson = plain,
+                        updatedAt = item.updatedAt,
+                        deletedAt = item.deletedAt
+                    )
+                )
+            }
+
+            val cursor = if (pullBody.hasMore) pullBody.lastReturnedRevision else pullBody.latestRevision
+            finalCursor = maxOf(finalCursor, cursor, latestServerRev)
+            if (!pullBody.hasMore || pullBody.records.isEmpty() || cursor <= sinceRev) {
+                break
+            }
+            sinceRev = cursor
+        }
+        return list to finalCursor
+    }
+
+    suspend fun previewSync(): SyncPreview {
         val (baseUrl, api) = requireApi()
         val dek = store.loadDek() ?: throw IllegalStateException("Cofre E2EE bloqueado.")
+        try {
+            val localRev = store.getLastRevision()
+            val dirty = collectDirtyRecords(null)
+            val localActive = countActiveLocalRecords()
+
+            val summaryResp = executeWithRefresh(baseUrl, api) { bearer -> api.getSyncSummary(bearer) }
+            if (!summaryResp.isSuccessful || summaryResp.body() == null) {
+                throw IllegalStateException("Erro ao consultar resumo do servidor (${summaryResp.code()})")
+            }
+            val summary = summaryResp.body()!!
+
+            val (pulled, _) = pullAllSince(baseUrl, api, dek, localRev)
+            val candidates = pulled.map { rec ->
+                val meta = readLocalMetaState(rec.entityType, rec.syncId)
+                RemotePreviewCandidate(
+                    entityType = rec.entityType,
+                    syncId = rec.syncId,
+                    entityJson = rec.entityJson,
+                    revision = rec.revision,
+                    updatedAt = rec.updatedAt,
+                    deletedAt = rec.deletedAt,
+                    localUpdatedAt = meta?.updatedAt,
+                    localDeletedAt = meta?.deletedAt,
+                    localIsDirty = meta?.isDirty ?: false
+                )
+            }
+            return SyncPreviewAnalyzer.analyze(summary, localRev, localActive, dirty.previewItems, candidates)
+        } finally {
+            dek.fill(0)
+        }
+    }
+
+    suspend fun syncNow(
+        isBackground: Boolean = false,
+        forceOverwriteOlder: Boolean = false
+    ): SyncResult = syncMutex.withLock {
+        val (baseUrl, api) = requireApi()
+        val dek = store.loadDek() ?: throw IllegalStateException("Cofre E2EE bloqueado.")
+        val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifBlank { "Android" }
 
         try {
             // 1. Collect all dirty local entities
-            data class DirtyMeta(val updatedAt: Long, val localJson: String)
-
-            val dirtyMap = mutableMapOf<Pair<String, String>, DirtyMeta>()
-            val pushRecords = mutableListOf<PushRecordDto>()
-
-            val dirtyStreaks = db.streakDao().getDirtyStreaks()
-            for (s in dirtyStreaks) {
-                val json = SyncPayloadMapper.streakToJson(s)
-                dirtyMap["streak" to s.syncId] = DirtyMeta(s.updatedAt, json)
-                pushRecords.add(
-                    PushRecordDto(
-                        entityType = "streak",
-                        syncId = s.syncId,
-                        baseRevision = s.baseRevision,
-                        ciphertextB64 = CryptoManager.encryptE2eePayload(dek, json),
-                        updatedAt = s.updatedAt,
-                        deletedAt = s.deletedAt
-                    )
-                )
-            }
-
-            val dirtyTasks = db.taskDao().getDirtyTasks()
-            for (t in dirtyTasks) {
-                val json = SyncPayloadMapper.taskToJson(t)
-                dirtyMap["task" to t.syncId] = DirtyMeta(t.updatedAt, json)
-                pushRecords.add(
-                    PushRecordDto(
-                        entityType = "task",
-                        syncId = t.syncId,
-                        baseRevision = t.baseRevision,
-                        ciphertextB64 = CryptoManager.encryptE2eePayload(dek, json),
-                        updatedAt = t.updatedAt,
-                        deletedAt = t.deletedAt
-                    )
-                )
-            }
-
-            val dirtyLists = db.myListDao().getDirtyLists()
-            for (l in dirtyLists) {
-                val json = SyncPayloadMapper.listToJson(l)
-                dirtyMap["list" to l.syncId] = DirtyMeta(l.updatedAt, json)
-                pushRecords.add(
-                    PushRecordDto(
-                        entityType = "list",
-                        syncId = l.syncId,
-                        baseRevision = l.baseRevision,
-                        ciphertextB64 = CryptoManager.encryptE2eePayload(dek, json),
-                        updatedAt = l.updatedAt,
-                        deletedAt = l.deletedAt
-                    )
-                )
-            }
-
-            val dirtyTags = db.tagDao().getDirtyTags()
-            for (tg in dirtyTags) {
-                val json = SyncPayloadMapper.tagToJson(tg)
-                dirtyMap["tag" to tg.syncId] = DirtyMeta(tg.updatedAt, json)
-                pushRecords.add(
-                    PushRecordDto(
-                        entityType = "tag",
-                        syncId = tg.syncId,
-                        baseRevision = tg.baseRevision,
-                        ciphertextB64 = CryptoManager.encryptE2eePayload(dek, json),
-                        updatedAt = tg.updatedAt,
-                        deletedAt = tg.deletedAt
-                    )
-                )
-            }
-
-            val dirtyDiaries = db.diaryDao().getDirtyEntries()
-            for (d in dirtyDiaries) {
-                val json = SyncPayloadMapper.diaryToJson(d)
-                dirtyMap["diary" to d.syncId] = DirtyMeta(d.updatedAt, json)
-                pushRecords.add(
-                    PushRecordDto(
-                        entityType = "diary",
-                        syncId = d.syncId,
-                        baseRevision = d.baseRevision,
-                        ciphertextB64 = CryptoManager.encryptE2eePayload(dek, json),
-                        updatedAt = d.updatedAt,
-                        deletedAt = d.deletedAt
-                    )
-                )
-            }
+            val dirty = collectDirtyRecords(dek)
 
             // 2. Push to server in batches of 200
             var totalPushed = 0
             var conflictsCreated = 0
 
-            for (batch in pushRecords.chunked(200)) {
+            for (batch in dirty.pushRecords.chunked(200)) {
                 val pushResp = executeWithRefresh(baseUrl, api) { bearer ->
-                    api.push(bearer, PushRequest(batch))
+                    api.push(bearer, PushRequest(batch, deviceName = deviceName, forceOverwriteOlder = forceOverwriteOlder))
                 }
                 if (!pushResp.isSuccessful || pushResp.body() == null) {
                     val err = pushResp.errorBody()?.string().orEmpty()
@@ -406,13 +717,13 @@ class SyncManager(private val context: Context) {
 
                 db.withTransaction {
                     for (applied in pushBody.applied) {
-                        val expectedUpdatedAt = dirtyMap[applied.entityType to applied.syncId]?.updatedAt ?: continue
+                        val expectedUpdatedAt = dirty.dirtyMap[applied.entityType to applied.syncId]?.first ?: continue
                         markEntitySynced(applied.entityType, applied.syncId, applied.newRevision, expectedUpdatedAt)
                     }
 
                     for (conflict in pushBody.conflicts) {
                         val remotePlain = CryptoManager.decryptE2eePayload(dek, conflict.remoteCiphertextB64)
-                        val localJson = dirtyMap[conflict.entityType to conflict.syncId]?.localJson
+                        val localJson = dirty.dirtyMap[conflict.entityType to conflict.syncId]?.second
                         val label = SyncPayloadMapper.extractLabelFromEntityJson(remotePlain, conflict.syncId)
                         val wrapperJson = SyncPayloadMapper.buildConflictWrapperJson(
                             entityJson = remotePlain,
@@ -433,65 +744,80 @@ class SyncManager(private val context: Context) {
                 }
             }
 
-            // If there were 0 dirty records, still ensure push endpoint isn't needed and move directly to pull.
-            // 3. Pull remote changes with pagination
-            var sinceRev = store.getLastRevision()
-            var latestServerRev = sinceRev
+            // 3. Pull remote changes with pagination (buffered first for Safety Shield)
+            val localRev = store.getLastRevision()
+            val (bufferedPulls, finalCursor) = pullAllSince(baseUrl, api, dek, localRev)
+            val localActive = countActiveLocalRecords()
+
+            if (isBackground && bufferedPulls.isNotEmpty()) {
+                val candidates = bufferedPulls.map { rec ->
+                    val meta = readLocalMetaState(rec.entityType, rec.syncId)
+                    RemotePreviewCandidate(
+                        entityType = rec.entityType,
+                        syncId = rec.syncId,
+                        entityJson = rec.entityJson,
+                        revision = rec.revision,
+                        updatedAt = rec.updatedAt,
+                        deletedAt = rec.deletedAt,
+                        localUpdatedAt = meta?.updatedAt,
+                        localDeletedAt = meta?.deletedAt,
+                        localIsDirty = meta?.isDirty ?: false
+                    )
+                }
+                val checkSummary = SyncSummaryResponse(latestRevision = finalCursor)
+                val checkPreview = SyncPreviewAnalyzer.analyze(
+                    checkSummary,
+                    localRev,
+                    localActive,
+                    emptyList(),
+                    candidates
+                )
+                if (checkPreview.requiresExplicitRiskConfirmation()) {
+                    throw SyncSafetyBrakeException(checkPreview)
+                }
+            }
+
+            if (bufferedPulls.isNotEmpty() && localActive > 0) {
+                val cpReason = if (forceOverwriteOlder) "Pré-sincronização (forçada)" else "Pré-sincronização automática"
+                runCatching { saveLocalCheckpointWithDek(dek, cpReason) }
+            }
+
             var pulled = 0
-
-            while (true) {
-                val pullResp = executeWithRefresh(baseUrl, api) { bearer ->
-                    api.pull(bearer, sinceRev, 200)
-                }
-                if (!pullResp.isSuccessful || pullResp.body() == null) {
-                    val err = pullResp.errorBody()?.string().orEmpty()
-                    throw IllegalStateException("Erro no servidor (/sync/pull): ${err.ifBlank { pullResp.message() }}")
-                }
-                val pullBody = pullResp.body()!!
-                latestServerRev = pullBody.latestRevision
-
-                db.withTransaction {
-                    for (item in pullBody.records) {
-                        val remotePlain = CryptoManager.decryptE2eePayload(dek, item.ciphertextB64)
-                        val localDirtyPair = readLocalDirtyState(item.entityType, item.syncId)
-                        if (localDirtyPair != null && localDirtyPair.first) {
-                            val label = SyncPayloadMapper.extractLabelFromEntityJson(remotePlain, item.syncId)
-                            val wrapperJson = SyncPayloadMapper.buildConflictWrapperJson(
-                                entityJson = remotePlain,
-                                revision = item.revision,
-                                updatedAt = item.updatedAt,
-                                deletedAt = item.deletedAt
-                            )
-                            val createdNew = upsertConflict(
-                                entityType = item.entityType,
-                                entitySyncId = item.syncId,
-                                fieldName = "rev:${item.revision}",
-                                description = "Alteração remota vs local em ${item.entityType} '$label'",
-                                localValue = localDirtyPair.second,
-                                remoteValue = wrapperJson
-                            )
-                            if (createdNew) conflictsCreated++
-                        } else {
-                            applyRemoteEntity(
-                                entityType = item.entityType,
-                                syncId = item.syncId,
-                                entityJson = remotePlain,
-                                revision = item.revision,
-                                updatedAt = item.updatedAt,
-                                deletedAt = item.deletedAt
-                            )
-                            pulled++
-                        }
+            db.withTransaction {
+                for (item in bufferedPulls) {
+                    val localDirtyPair = readLocalDirtyState(item.entityType, item.syncId)
+                    if (localDirtyPair != null && localDirtyPair.first) {
+                        val label = SyncPayloadMapper.extractLabelFromEntityJson(item.entityJson, item.syncId)
+                        val wrapperJson = SyncPayloadMapper.buildConflictWrapperJson(
+                            entityJson = item.entityJson,
+                            revision = item.revision,
+                            updatedAt = item.updatedAt,
+                            deletedAt = item.deletedAt
+                        )
+                        val createdNew = upsertConflict(
+                            entityType = item.entityType,
+                            entitySyncId = item.syncId,
+                            fieldName = "rev:${item.revision}",
+                            description = "Alteração remota vs local em ${item.entityType} '$label'",
+                            localValue = localDirtyPair.second,
+                            remoteValue = wrapperJson
+                        )
+                        if (createdNew) conflictsCreated++
+                    } else {
+                        applyRemoteEntity(
+                            entityType = item.entityType,
+                            syncId = item.syncId,
+                            entityJson = item.entityJson,
+                            revision = item.revision,
+                            updatedAt = item.updatedAt,
+                            deletedAt = item.deletedAt
+                        )
+                        pulled++
                     }
                 }
-
-                val cursor = if (pullBody.hasMore) pullBody.lastReturnedRevision else pullBody.latestRevision
-                store.saveLastRevision(cursor)
-                if (!pullBody.hasMore || pullBody.records.isEmpty() || cursor <= sinceRev) {
-                    break
-                }
-                sinceRev = cursor
             }
+
+            store.saveLastRevision(finalCursor)
 
             // Notify widgets to refresh after pull/push
             DiaryWidgetProvider.triggerUpdate(appContext)
@@ -503,7 +829,7 @@ class SyncManager(private val context: Context) {
                 pushed = totalPushed,
                 pulled = pulled,
                 conflictsCreated = conflictsCreated,
-                latestRevision = latestServerRev
+                latestRevision = finalCursor
             )
         } finally {
             dek.fill(0)
