@@ -259,15 +259,15 @@ class SyncManager(private val context: Context) {
 
         val (dek, updatedConfig) = CryptoManager.unlockWithRecoveryKey(config, recoveryKey, newPassword)
         if (newPassword != null) {
-            val (baseUrl, api) = requireApi()
-            val resp = executeWithRefresh(baseUrl, api) { bearer ->
-                api.putKeyBundle(bearer, updatedConfig)
-            }
-            if (!resp.isSuccessful) {
-                dek.fill(0)
-                throw IllegalStateException("Falha ao atualizar key-bundle (${resp.code()})")
-            }
             store.saveVaultConfig(updatedConfig)
+            val uploaded = runCatching {
+                val (baseUrl, api) = requireApi()
+                val resp = executeWithRefresh(baseUrl, api) { bearer ->
+                    api.putKeyBundle(bearer, updatedConfig)
+                }
+                resp.isSuccessful
+            }.getOrDefault(false)
+            store.setPendingKeyBundleUpload(!uploaded)
         }
         store.saveDek(dek)
         dek.fill(0)
@@ -283,14 +283,15 @@ class SyncManager(private val context: Context) {
         }
         val (dek, updatedConfig) = CryptoManager.changePassword(config, currentPassword, newPassword)
         try {
-            val resp = executeWithRefresh(baseUrl, api) { bearer ->
-                api.putKeyBundle(bearer, updatedConfig)
-            }
-            if (!resp.isSuccessful) {
-                throw IllegalStateException("Falha ao atualizar key-bundle (${resp.code()})")
-            }
             store.saveVaultConfig(updatedConfig)
             store.saveDek(dek)
+            val uploaded = runCatching {
+                val resp = executeWithRefresh(baseUrl, api) { bearer ->
+                    api.putKeyBundle(bearer, updatedConfig)
+                }
+                resp.isSuccessful
+            }.getOrDefault(false)
+            store.setPendingKeyBundleUpload(!uploaded)
         } finally {
             dek.fill(0)
         }
@@ -764,6 +765,19 @@ class SyncManager(private val context: Context) {
         val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifBlank { "Android" }
 
         try {
+            if (store.isPendingKeyBundleUpload()) {
+                val pendingCfg = store.getVaultConfig()
+                if (pendingCfg != null) {
+                    val resp = executeWithRefresh(baseUrl, api) { bearer ->
+                        api.putKeyBundle(bearer, pendingCfg)
+                    }
+                    if (!resp.isSuccessful) {
+                        throw IllegalStateException("Falha ao sincronizar key-bundle pendente (${resp.code()})")
+                    }
+                }
+                store.setPendingKeyBundleUpload(false)
+            }
+
             // 1. Collect all dirty local entities
             val dirty = collectDirtyRecords(dek)
 

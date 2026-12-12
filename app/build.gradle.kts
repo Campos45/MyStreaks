@@ -62,6 +62,7 @@ android {
             signingConfig = if (keystorePropsFile.exists()) {
                 signingConfigs.getByName("release")
             } else {
+                logger.warn("keystore.properties absent: signing release APK with debug key for local testing only.")
                 signingConfigs.getByName("debug")
             }
         }

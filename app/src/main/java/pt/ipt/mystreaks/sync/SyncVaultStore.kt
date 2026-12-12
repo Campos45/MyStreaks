@@ -70,6 +70,13 @@ class SyncVaultStore(context: Context) {
         prefs.edit().putBoolean(KEY_AUTO_SYNC_PAUSED, paused).apply()
     }
 
+    fun isPendingKeyBundleUpload(): Boolean =
+        prefs.getBoolean(KEY_PENDING_KEY_BUNDLE_UPLOAD, false)
+
+    fun setPendingKeyBundleUpload(pending: Boolean) {
+        prefs.edit().putBoolean(KEY_PENDING_KEY_BUNDLE_UPLOAD, pending).apply()
+    }
+
     fun getAccessToken(): String? {
         val enc = prefs.getString(KEY_ACCESS_TOKEN_ENC, null) ?: return null
         return decryptWithKeystore(enc)?.let { String(it, StandardCharsets.UTF_8) }
@@ -120,6 +127,7 @@ class SyncVaultStore(context: Context) {
             .remove(KEY_VAULT_CONFIG)
             .remove(KEY_LAST_REVISION)
             .remove(KEY_AUTO_SYNC_PAUSED)
+            .remove(KEY_PENDING_KEY_BUNDLE_UPLOAD)
             .apply()
     }
 
@@ -181,5 +189,6 @@ class SyncVaultStore(context: Context) {
         private const val KEY_VAULT_CONFIG = "vault_config"
         private const val KEY_DEK_ENC = "dek_enc"
         private const val KEY_AUTO_SYNC_PAUSED = "auto_sync_paused"
+        private const val KEY_PENDING_KEY_BUNDLE_UPLOAD = "pending_key_bundle_upload"
     }
 }

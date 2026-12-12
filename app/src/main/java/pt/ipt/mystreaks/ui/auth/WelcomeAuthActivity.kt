@@ -65,6 +65,14 @@ class WelcomeAuthActivity : AppCompatActivity() {
         syncManager = SyncManager(this)
         binding.etWelcomeServerUrl.setText(syncManager.store.getServerUrl())
         binding.etWelcomeClientId.setText(syncManager.store.getGoogleClientId())
+        updateHttpWarning(syncManager.store.getServerUrl())
+        binding.etWelcomeServerUrl.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: android.text.Editable?) {
+                updateHttpWarning(s?.toString().orEmpty())
+            }
+        })
 
         binding.btnWelcomeAdvanced.setOnClickListener {
             val vis = binding.tilWelcomeClientId.visibility == View.VISIBLE
@@ -157,6 +165,18 @@ class WelcomeAuthActivity : AppCompatActivity() {
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
+    }
+
+    private fun updateHttpWarning(rawUrl: String) {
+        val clean = rawUrl.trim().lowercase()
+        val isPlainNonLocal = clean.startsWith("http://") &&
+            !clean.startsWith("http://localhost") &&
+            !clean.startsWith("http://127.0.0.1")
+        binding.tilWelcomeServerUrl.helperText = if (isPlainNonLocal) {
+            "Ligação HTTP sem TLS — usar apenas dentro da VPN Tailscale."
+        } else {
+            null
+        }
     }
 
     private fun showError(msg: String) {
