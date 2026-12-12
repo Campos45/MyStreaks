@@ -35,8 +35,8 @@ import java.util.UUID
         DiaryEntry::class,
         SyncConflict::class
     ],
-    version = 7,
-    exportSchema = false
+    version = 9,
+    exportSchema = true
 )
 @TypeConverters(Converters::class)
 abstract class AppDatabase : RoomDatabase() {
@@ -185,11 +185,16 @@ abstract class AppDatabase : RoomDatabase() {
                         diaryUpdates.add(dateMillis to sid)
                     }
                 }
-                for ((dateMillis, sid) in diaryUpdates) {
-                    db.execSQL(
-                        "UPDATE `diary_entries` SET `syncId` = ?, `updatedAt` = CASE WHEN `updatedAt` = 0 THEN ? ELSE `updatedAt` END WHERE `dateMillis` = ?",
-                        arrayOf<Any>(sid, now, dateMillis)
-                    )
+                db.compileStatement(
+                    "UPDATE `diary_entries` SET `syncId` = ?, `updatedAt` = CASE WHEN `updatedAt` = 0 THEN ? ELSE `updatedAt` END WHERE `dateMillis` = ?"
+                ).use { stmt ->
+                    for ((dateMillis, sid) in diaryUpdates) {
+                        stmt.clearBindings()
+                        stmt.bindString(1, sid)
+                        stmt.bindLong(2, now)
+                        stmt.bindLong(3, dateMillis)
+                        stmt.executeUpdateDelete()
+                    }
                 }
 
                 // 3. Create Room-expected unique indices on syncId
@@ -232,9 +237,115 @@ abstract class AppDatabase : RoomDatabase() {
                         updates.add(id to uniqueId)
                     }
                 }
-                for ((id, syncId) in updates) {
-                    db.execSQL("UPDATE `$table` SET `syncId` = ? WHERE `id` = ?", arrayOf<Any>(syncId, id))
+                db.compileStatement("UPDATE `$table` SET `syncId` = ? WHERE `id` = ?").use { stmt ->
+                    for ((id, syncId) in updates) {
+                        stmt.clearBindings()
+                        stmt.bindString(1, syncId)
+                        stmt.bindLong(2, id.toLong())
+                        stmt.executeUpdateDelete()
+                    }
                 }
+            }
+        }
+
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_tasks_table_deletedAt_isCompleted` ON `tasks_table` (`deletedAt`, `isCompleted`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_tasks_table_dueDate` ON `tasks_table` (`dueDate`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_tasks_table_isDirty` ON `tasks_table` (`isDirty`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_streaks_table_deletedAt_isArchived` ON `streaks_table` (`deletedAt`, `isArchived`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_streaks_table_isDirty` ON `streaks_table` (`isDirty`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_lists_table_deletedAt_isArchived` ON `lists_table` (`deletedAt`, `isArchived`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_lists_table_isDirty` ON `lists_table` (`isDirty`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_tags_deletedAt` ON `tags` (`deletedAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_tags_isDirty` ON `tags` (`isDirty`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_diary_entries_deletedAt` ON `diary_entries` (`deletedAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_diary_entries_isDirty` ON `diary_entries` (`isDirty`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_logs_table_timestamp` ON `logs_table` (`timestamp`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_sync_conflicts_resolved` ON `sync_conflicts` (`resolved`)")
+            }
+        }
+
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `diary_entries_new` (
+                        `dateMillis` INTEGER NOT NULL,
+                        `content` TEXT NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `mood` TEXT,
+                        `syncId` TEXT NOT NULL,
+                        `deletedAt` INTEGER,
+                        `baseRevision` INTEGER NOT NULL,
+                        `isDirty` INTEGER NOT NULL,
+                        `dateIso` TEXT NOT NULL,
+                        PRIMARY KEY(`dateIso`)
+                    )
+                """.trimIndent())
+
+                data class Row(
+                    val dateMillis: Long,
+                    val content: String,
+                    val updatedAt: Long,
+                    val mood: String?,
+                    val syncId: String,
+                    val deletedAt: Long?,
+                    val baseRevision: Long,
+                    val isDirty: Int,
+                    val dateIso: String
+                )
+
+                val dedupedByIso = linkedMapOf<String, Row>()
+                db.query("SELECT dateMillis, content, updatedAt, mood, syncId, deletedAt, baseRevision, isDirty FROM diary_entries").use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val dateMillis = cursor.getLong(0)
+                        val content = cursor.getString(1) ?: ""
+                        val updatedAt = cursor.getLong(2)
+                        val mood = if (cursor.isNull(3)) null else cursor.getString(3)
+                        val syncId = cursor.getString(4)?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+                        val deletedAt = if (cursor.isNull(5)) null else cursor.getLong(5)
+                        val baseRevision = cursor.getLong(6)
+                        val isDirty = cursor.getInt(7)
+                        val dateIso = DateHelper.toLocalDate(dateMillis).toString()
+                        val candidate = Row(dateMillis, content, updatedAt, mood, syncId, deletedAt, baseRevision, isDirty, dateIso)
+                        val existing = dedupedByIso[dateIso]
+                        if (existing == null || candidate.updatedAt >= existing.updatedAt) {
+                            dedupedByIso[dateIso] = candidate
+                        }
+                    }
+                }
+
+                val seenSyncIds = hashSetOf<String>()
+                db.compileStatement("""
+                    INSERT OR REPLACE INTO `diary_entries_new`
+                    (`dateMillis`, `content`, `updatedAt`, `mood`, `syncId`, `deletedAt`, `baseRevision`, `isDirty`, `dateIso`)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """.trimIndent()).use { stmt ->
+                    for (row in dedupedByIso.values) {
+                        val uniqueSyncId = if (seenSyncIds.add(row.syncId)) {
+                            row.syncId
+                        } else {
+                            UUID.randomUUID().toString().also { seenSyncIds.add(it) }
+                        }
+                        stmt.clearBindings()
+                        stmt.bindLong(1, row.dateMillis)
+                        stmt.bindString(2, row.content)
+                        stmt.bindLong(3, row.updatedAt)
+                        if (row.mood != null) stmt.bindString(4, row.mood) else stmt.bindNull(4)
+                        stmt.bindString(5, uniqueSyncId)
+                        if (row.deletedAt != null) stmt.bindLong(6, row.deletedAt) else stmt.bindNull(6)
+                        stmt.bindLong(7, row.baseRevision)
+                        stmt.bindLong(8, row.isDirty.toLong())
+                        stmt.bindString(9, row.dateIso)
+                        stmt.executeInsert()
+                    }
+                }
+
+                db.execSQL("DROP TABLE `diary_entries`")
+                db.execSQL("ALTER TABLE `diary_entries_new` RENAME TO `diary_entries`")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_diary_entries_syncId` ON `diary_entries` (`syncId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_diary_entries_deletedAt` ON `diary_entries` (`deletedAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_diary_entries_isDirty` ON `diary_entries` (`isDirty`)")
             }
         }
 
@@ -251,9 +362,10 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_3_4,
                         MIGRATION_4_5,
                         MIGRATION_5_6,
-                        MIGRATION_6_7
+                        MIGRATION_6_7,
+                        MIGRATION_7_8,
+                        MIGRATION_8_9
                     )
-                    .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance
                 instance

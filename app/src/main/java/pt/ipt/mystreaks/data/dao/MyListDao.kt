@@ -15,6 +15,15 @@ interface MyListDao {
     @Query("SELECT * FROM lists_table WHERE deletedAt IS NULL")
     fun getAllListsSync(): List<MyList>
 
+    @Query("SELECT * FROM lists_table")
+    suspend fun getAllListsIncludingDeletedSync(): List<MyList>
+
+    @Query("SELECT * FROM lists_table WHERE id = :id AND deletedAt IS NULL LIMIT 1")
+    suspend fun getListById(id: Int): MyList?
+
+    @Query("UPDATE lists_table SET tag = :newName, updatedAt = :now, isDirty = 1 WHERE LOWER(TRIM(tag)) = LOWER(TRIM(:oldName)) AND deletedAt IS NULL")
+    suspend fun renameTag(oldName: String, newName: String, now: Long)
+
     @Query("SELECT * FROM lists_table WHERE isArchived = 0 AND deletedAt IS NULL ORDER BY isPinned DESC, orderIndex ASC")
     fun getActiveLists(): Flow<List<MyList>>
 
@@ -35,6 +44,15 @@ interface MyListDao {
 
     @Query("UPDATE lists_table SET deletedAt = :now, updatedAt = :now, isDirty = 1 WHERE id = :id")
     suspend fun softDelete(id: Int, now: Long)
+
+    @Query("UPDATE lists_table SET deletedAt = NULL, updatedAt = :now, isDirty = 1 WHERE id = :id")
+    suspend fun restoreDeleted(id: Int, now: Long)
+
+    @Query("SELECT * FROM lists_table WHERE deletedAt IS NOT NULL ORDER BY deletedAt DESC")
+    suspend fun getDeletedListsSync(): List<MyList>
+
+    @Query("DELETE FROM lists_table WHERE id = :id")
+    suspend fun purgeById(id: Int)
 
     // Sync queries
     @Query("SELECT * FROM lists_table WHERE isDirty = 1")

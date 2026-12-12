@@ -64,4 +64,12 @@ class ConvertersTest {
         val deserialized = converters.toIntList(json)
         assertEquals(original, deserialized)
     }
+
+    @Test
+    fun malformedJson_returnsEmptyListSafely() {
+        assertTrue(converters.toSubTaskList("{invalid-json").isEmpty())
+        assertTrue(converters.toStreakRecordList("not-an-array").isEmpty())
+        assertTrue(converters.toLongList("[123, \"bad\"").isEmpty())
+        assertTrue(converters.toIntList("{{{").isEmpty())
+    }
 }

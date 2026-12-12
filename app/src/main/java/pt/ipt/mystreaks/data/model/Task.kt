@@ -15,7 +15,12 @@ data class SubTask(
 // Estrutura da Tarefa Principal
 @Entity(
     tableName = "tasks_table",
-    indices = [Index(value = ["syncId"], unique = true)]
+    indices = [
+        Index(value = ["syncId"], unique = true),
+        Index(value = ["deletedAt", "isCompleted"]),
+        Index(value = ["dueDate"]),
+        Index(value = ["isDirty"])
+    ]
 )
 data class Task(
     @PrimaryKey(autoGenerate = true)

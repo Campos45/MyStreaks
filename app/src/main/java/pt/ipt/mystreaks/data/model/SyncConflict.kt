@@ -1,9 +1,13 @@
 package pt.ipt.mystreaks.data.model
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
-@Entity(tableName = "sync_conflicts")
+@Entity(
+    tableName = "sync_conflicts",
+    indices = [Index(value = ["resolved"])]
+)
 data class SyncConflict(
     @PrimaryKey(autoGenerate = true)
     val id: Int = 0,

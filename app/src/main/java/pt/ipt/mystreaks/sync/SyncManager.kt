@@ -1,8 +1,6 @@
 package pt.ipt.mystreaks.sync
 
-import android.appwidget.AppWidgetManager
 import android.content.Context
-import android.content.Intent
 import android.os.Build
 import androidx.room.withTransaction
 import androidx.work.Constraints
@@ -21,7 +19,10 @@ import pt.ipt.mystreaks.data.AppDatabase
 import pt.ipt.mystreaks.data.BackupJsonParser
 import pt.ipt.mystreaks.data.MyFullBackup
 import pt.ipt.mystreaks.data.model.SyncConflict
+import pt.ipt.mystreaks.utils.AlarmScheduler
+import pt.ipt.mystreaks.utils.DateHelper
 import pt.ipt.mystreaks.widget.DiaryWidgetProvider
+import pt.ipt.mystreaks.widget.StreakWidgetProvider
 import retrofit2.Response
 import java.io.File
 import java.util.UUID
@@ -187,23 +188,35 @@ class SyncManager(private val context: Context) {
         }
     }
 
+    suspend fun fetchAuthConfig(serverUrl: String): AuthConfigResponse? {
+        val baseUrl = normalizeServerUrl(serverUrl)
+        if (!baseUrl.startsWith("http://") && !baseUrl.startsWith("https://")) return null
+        return runCatching {
+            val resp = SyncApiService.create(baseUrl).getAuthConfig()
+            if (resp.isSuccessful) resp.body() else null
+        }.getOrNull()
+    }
+
     suspend fun setupNewVault(masterPassword: String): String {
         val (baseUrl, api) = requireApi()
         val created = CryptoManager.createVault(masterPassword)
-        val resp = executeWithRefresh(baseUrl, api) { bearer ->
-            api.putKeyBundle(bearer, created.vaultConfig, overwrite = false)
+        try {
+            val resp = executeWithRefresh(baseUrl, api) { bearer ->
+                api.putKeyBundle(bearer, created.vaultConfig, overwrite = false)
+            }
+            if (resp.code() == 409) {
+                throw IllegalStateException("Já existe um cofre encriptado nesta conta. Usa 'Desbloquear cofre existente'.")
+            }
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("Falha ao enviar key-bundle (${resp.code()})")
+            }
+            store.saveVaultConfig(created.vaultConfig)
+            store.saveDek(created.dek)
+            enqueuePeriodicSync(appContext)
+            return created.recoveryKey
+        } finally {
+            created.dek.fill(0)
         }
-        if (resp.code() == 409) {
-            throw IllegalStateException("Já existe um cofre encriptado nesta conta. Usa 'Desbloquear cofre existente'.")
-        }
-        if (!resp.isSuccessful) {
-            throw IllegalStateException("Falha ao enviar key-bundle (${resp.code()})")
-        }
-        store.saveVaultConfig(created.vaultConfig)
-        store.saveDek(created.dek)
-        created.dek.fill(0)
-        enqueuePeriodicSync(appContext)
-        return created.recoveryKey
     }
 
     suspend fun unlockWithMasterPassword(masterPassword: String) {
@@ -344,6 +357,14 @@ class SyncManager(private val context: Context) {
         var diaryCount = 0
 
         db.withTransaction {
+            val existingTags = db.tagDao().getAllTagsIncludingDeletedSync().associateBy { it.syncId }.toMutableMap()
+            val existingTasks = db.taskDao().getAllTasksIncludingDeletedSync().associateBy { it.syncId }.toMutableMap()
+            val existingStreaks = db.streakDao().getAllStreaksIncludingDeletedSync().associateBy { it.syncId }.toMutableMap()
+            val existingLists = db.myListDao().getAllListsIncludingDeletedSync().associateBy { it.syncId }.toMutableMap()
+            val allDiary = db.diaryDao().getAllEntriesIncludingDeletedSync()
+            val diaryByDateIso = allDiary.associateBy { it.dateIso }.toMutableMap()
+            val diaryBySyncId = allDiary.associateBy { it.syncId }.toMutableMap()
+
             backup.tags?.forEach { tag ->
                 val types = if (tag.type.isBlank()) listOf("S", "T", "L") else listOf(tag.type)
                 val multiType = types.size > 1
@@ -353,85 +374,91 @@ class SyncManager(private val context: Context) {
                     } else {
                         CryptoManager.deterministicSyncId("tag", "$t:${tag.name}")
                     }
-                    val existing = db.tagDao().getTagBySyncId(sid)
-                    db.tagDao().upsert(
-                        tag.copy(
-                            id = existing?.id ?: 0,
-                            type = t,
-                            syncId = sid,
-                            updatedAt = now,
-                            deletedAt = null,
-                            baseRevision = existing?.baseRevision ?: 0L,
-                            isDirty = true
-                        )
+                    val existing = existingTags[sid]
+                    val prepared = tag.copy(
+                        id = existing?.id ?: 0,
+                        type = t,
+                        syncId = sid,
+                        updatedAt = now,
+                        deletedAt = null,
+                        baseRevision = existing?.baseRevision ?: 0L,
+                        isDirty = true
                     )
+                    db.tagDao().upsert(prepared)
+                    existingTags[sid] = prepared
                     tagCount++
                 }
             }
 
             backup.tasks?.forEach { task ->
-                val existing = db.taskDao().getTaskBySyncId(task.syncId)
-                db.taskDao().upsert(
-                    task.copy(
-                        id = existing?.id ?: 0,
-                        updatedAt = now,
-                        deletedAt = null,
-                        baseRevision = existing?.baseRevision ?: 0L,
-                        isDirty = true
-                    )
+                val existing = existingTasks[task.syncId]
+                val prepared = task.copy(
+                    id = existing?.id ?: 0,
+                    updatedAt = now,
+                    deletedAt = null,
+                    baseRevision = existing?.baseRevision ?: 0L,
+                    isDirty = true
                 )
+                db.taskDao().upsert(prepared)
+                existingTasks[task.syncId] = prepared
                 taskCount++
             }
 
             backup.streaks?.forEach { streak ->
-                val existing = db.streakDao().getStreakBySyncId(streak.syncId)
-                db.streakDao().upsert(
-                    streak.copy(
-                        id = existing?.id ?: 0,
-                        updatedAt = now,
-                        deletedAt = null,
-                        baseRevision = existing?.baseRevision ?: 0L,
-                        isDirty = true
-                    )
+                val existing = existingStreaks[streak.syncId]
+                val prepared = streak.copy(
+                    id = existing?.id ?: 0,
+                    updatedAt = now,
+                    deletedAt = null,
+                    baseRevision = existing?.baseRevision ?: 0L,
+                    isDirty = true
                 )
+                db.streakDao().upsert(prepared)
+                existingStreaks[streak.syncId] = prepared
                 streakCount++
             }
 
             backup.lists?.forEach { list ->
-                val existing = db.myListDao().getListBySyncId(list.syncId)
-                db.myListDao().upsert(
-                    list.copy(
-                        id = existing?.id ?: 0,
-                        updatedAt = now,
-                        deletedAt = null,
-                        baseRevision = existing?.baseRevision ?: 0L,
-                        isDirty = true
-                    )
+                val existing = existingLists[list.syncId]
+                val prepared = list.copy(
+                    id = existing?.id ?: 0,
+                    updatedAt = now,
+                    deletedAt = null,
+                    baseRevision = existing?.baseRevision ?: 0L,
+                    isDirty = true
                 )
+                db.myListDao().upsert(prepared)
+                existingLists[list.syncId] = prepared
                 listCount++
             }
 
             backup.diaryEntries?.forEach { entry ->
-                val existingByDate = db.diaryDao().getEntryByDateIncludingDeleted(entry.dateMillis)
-                val existingBySync = db.diaryDao().getEntryBySyncId(entry.syncId)
+                val dateIso = entry.dateIso.ifBlank { DateHelper.toLocalDate(entry.dateMillis).toString() }
+                val existingByDate = diaryByDateIso[dateIso]
+                val existingBySync = diaryBySyncId[entry.syncId]
                 val resolvedSyncId = when {
                     existingByDate != null -> existingByDate.syncId
-                    existingBySync != null && existingBySync.dateMillis != entry.dateMillis ->
+                    existingBySync != null && existingBySync.dateIso != dateIso ->
                         UUID.randomUUID().toString()
-                    else -> entry.syncId
+                    else -> entry.syncId.ifBlank { CryptoManager.deterministicSyncId("diary", dateIso) }
                 }
-                db.diaryDao().upsert(
-                    entry.copy(
-                        syncId = resolvedSyncId,
-                        updatedAt = now,
-                        deletedAt = null,
-                        baseRevision = existingByDate?.baseRevision ?: 0L,
-                        isDirty = true
-                    )
+                val prepared = entry.copy(
+                    dateIso = dateIso,
+                    syncId = resolvedSyncId,
+                    updatedAt = now,
+                    deletedAt = null,
+                    baseRevision = existingByDate?.baseRevision ?: 0L,
+                    isDirty = true
                 )
+                db.diaryDao().upsert(prepared)
+                diaryByDateIso[dateIso] = prepared
+                diaryBySyncId[resolvedSyncId] = prepared
                 diaryCount++
             }
         }
+        runCatching { AlarmScheduler.rescheduleAllAlarms(appContext, db) }
+        DiaryWidgetProvider.triggerUpdate(appContext)
+        StreakWidgetProvider.triggerUpdate(appContext)
         notifyLocalMutation()
         return ImportStats(tagCount, streakCount, taskCount, listCount, diaryCount)
     }
@@ -515,21 +542,51 @@ class SyncManager(private val context: Context) {
             db.diaryDao().getAllEntriesSync().count { it.deletedAt == null }
     }
 
-    private data class LocalMetaState(
+    private data class LocalEntitySnapshot(
         val updatedAt: Long,
         val deletedAt: Long?,
-        val isDirty: Boolean
+        val isDirty: Boolean,
+        val entityJsonProvider: () -> String
     )
 
-    private suspend fun readLocalMetaState(entityType: String, syncId: String): LocalMetaState? {
-        return when (entityType) {
-            "streak" -> db.streakDao().getStreakBySyncId(syncId)?.let { LocalMetaState(it.updatedAt, it.deletedAt, it.isDirty) }
-            "task" -> db.taskDao().getTaskBySyncId(syncId)?.let { LocalMetaState(it.updatedAt, it.deletedAt, it.isDirty) }
-            "list" -> db.myListDao().getListBySyncId(syncId)?.let { LocalMetaState(it.updatedAt, it.deletedAt, it.isDirty) }
-            "tag" -> db.tagDao().getTagBySyncId(syncId)?.let { LocalMetaState(it.updatedAt, it.deletedAt, it.isDirty) }
-            "diary" -> db.diaryDao().getEntryBySyncId(syncId)?.let { LocalMetaState(it.updatedAt, it.deletedAt, it.isDirty) }
-            else -> null
+    private suspend fun loadLocalStateMap(entityTypes: Set<String>? = null): Map<Pair<String, String>, LocalEntitySnapshot> {
+        val result = HashMap<Pair<String, String>, LocalEntitySnapshot>()
+        if (entityTypes == null || "streak" in entityTypes) {
+            for (s in db.streakDao().getAllStreaksIncludingDeletedSync()) {
+                result["streak" to s.syncId] = LocalEntitySnapshot(s.updatedAt, s.deletedAt, s.isDirty) {
+                    SyncPayloadMapper.streakToJson(s)
+                }
+            }
         }
+        if (entityTypes == null || "task" in entityTypes) {
+            for (t in db.taskDao().getAllTasksIncludingDeletedSync()) {
+                result["task" to t.syncId] = LocalEntitySnapshot(t.updatedAt, t.deletedAt, t.isDirty) {
+                    SyncPayloadMapper.taskToJson(t)
+                }
+            }
+        }
+        if (entityTypes == null || "list" in entityTypes) {
+            for (l in db.myListDao().getAllListsIncludingDeletedSync()) {
+                result["list" to l.syncId] = LocalEntitySnapshot(l.updatedAt, l.deletedAt, l.isDirty) {
+                    SyncPayloadMapper.listToJson(l)
+                }
+            }
+        }
+        if (entityTypes == null || "tag" in entityTypes) {
+            for (tg in db.tagDao().getAllTagsIncludingDeletedSync()) {
+                result["tag" to tg.syncId] = LocalEntitySnapshot(tg.updatedAt, tg.deletedAt, tg.isDirty) {
+                    SyncPayloadMapper.tagToJson(tg)
+                }
+            }
+        }
+        if (entityTypes == null || "diary" in entityTypes) {
+            for (d in db.diaryDao().getAllEntriesIncludingDeletedSync()) {
+                result["diary" to d.syncId] = LocalEntitySnapshot(d.updatedAt, d.deletedAt, d.isDirty) {
+                    SyncPayloadMapper.diaryToJson(d)
+                }
+            }
+        }
+        return result
     }
 
     private data class DirtyCollected(
@@ -612,7 +669,8 @@ class SyncManager(private val context: Context) {
         baseUrl: String,
         api: SyncApiService,
         dek: ByteArray,
-        initialSinceRev: Long
+        initialSinceRev: Long,
+        skipKeys: Set<Triple<String, String, Long>> = emptySet()
     ): Pair<List<DecryptedPullRecord>, Long> {
         var sinceRev = initialSinceRev
         var latestServerRev = initialSinceRev
@@ -621,7 +679,7 @@ class SyncManager(private val context: Context) {
 
         while (true) {
             val pullResp = executeWithRefresh(baseUrl, api) { bearer ->
-                api.pull(bearer, sinceRev, 200)
+                api.pull(bearer, sinceRev, 500)
             }
             if (!pullResp.isSuccessful || pullResp.body() == null) {
                 val err = pullResp.errorBody()?.string().orEmpty()
@@ -631,6 +689,9 @@ class SyncManager(private val context: Context) {
             latestServerRev = pullBody.latestRevision
 
             for (item in pullBody.records) {
+                if (skipKeys.contains(Triple(item.entityType, item.syncId, item.revision))) {
+                    continue
+                }
                 val plain = CryptoManager.decryptE2eePayload(dek, item.ciphertextB64)
                 list.add(
                     DecryptedPullRecord(
@@ -669,8 +730,13 @@ class SyncManager(private val context: Context) {
             val summary = summaryResp.body()!!
 
             val (pulled, _) = pullAllSince(baseUrl, api, dek, localRev)
+            val localStates = if (pulled.isNotEmpty()) {
+                loadLocalStateMap(pulled.mapTo(hashSetOf()) { it.entityType })
+            } else {
+                emptyMap()
+            }
             val candidates = pulled.map { rec ->
-                val meta = readLocalMetaState(rec.entityType, rec.syncId)
+                val meta = localStates[rec.entityType to rec.syncId]
                 RemotePreviewCandidate(
                     entityType = rec.entityType,
                     syncId = rec.syncId,
@@ -704,6 +770,7 @@ class SyncManager(private val context: Context) {
             // 2. Push to server in batches of 200
             var totalPushed = 0
             var conflictsCreated = 0
+            val pushedAppliedKeys = hashSetOf<Triple<String, String, Long>>()
 
             for (batch in dirty.pushRecords.chunked(200)) {
                 val pushResp = executeWithRefresh(baseUrl, api) { bearer ->
@@ -718,6 +785,7 @@ class SyncManager(private val context: Context) {
 
                 db.withTransaction {
                     for (applied in pushBody.applied) {
+                        pushedAppliedKeys.add(Triple(applied.entityType, applied.syncId, applied.newRevision))
                         val expectedUpdatedAt = dirty.dirtyMap[applied.entityType to applied.syncId]?.first ?: continue
                         markEntitySynced(applied.entityType, applied.syncId, applied.newRevision, expectedUpdatedAt)
                     }
@@ -745,14 +813,19 @@ class SyncManager(private val context: Context) {
                 }
             }
 
-            // 3. Pull remote changes with pagination (buffered first for Safety Shield)
+            // 3. Pull remote changes with pagination (skipping self-pushed records; buffered first for Safety Shield)
             val localRev = store.getLastRevision()
-            val (bufferedPulls, finalCursor) = pullAllSince(baseUrl, api, dek, localRev)
+            val (bufferedPulls, finalCursor) = pullAllSince(baseUrl, api, dek, localRev, skipKeys = pushedAppliedKeys)
             val localActive = countActiveLocalRecords()
+            val localStates = if (bufferedPulls.isNotEmpty()) {
+                loadLocalStateMap(bufferedPulls.mapTo(hashSetOf()) { it.entityType })
+            } else {
+                emptyMap()
+            }
 
             if (isBackground && bufferedPulls.isNotEmpty()) {
                 val candidates = bufferedPulls.map { rec ->
-                    val meta = readLocalMetaState(rec.entityType, rec.syncId)
+                    val meta = localStates[rec.entityType to rec.syncId]
                     RemotePreviewCandidate(
                         entityType = rec.entityType,
                         syncId = rec.syncId,
@@ -774,6 +847,7 @@ class SyncManager(private val context: Context) {
                     candidates
                 )
                 if (checkPreview.requiresExplicitRiskConfirmation()) {
+                    store.setAutoSyncPaused(true)
                     throw SyncSafetyBrakeException(checkPreview)
                 }
             }
@@ -784,10 +858,11 @@ class SyncManager(private val context: Context) {
             }
 
             var pulled = 0
+            var pulledAlarmEntities = false
             db.withTransaction {
                 for (item in bufferedPulls) {
-                    val localDirtyPair = readLocalDirtyState(item.entityType, item.syncId)
-                    if (localDirtyPair != null && localDirtyPair.first) {
+                    val localState = localStates[item.entityType to item.syncId]
+                    if (localState != null && localState.isDirty) {
                         val label = SyncPayloadMapper.extractLabelFromEntityJson(item.entityJson, item.syncId)
                         val wrapperJson = SyncPayloadMapper.buildConflictWrapperJson(
                             entityJson = item.entityJson,
@@ -800,7 +875,7 @@ class SyncManager(private val context: Context) {
                             entitySyncId = item.syncId,
                             fieldName = "rev:${item.revision}",
                             description = "Alteração remota vs local em ${item.entityType} '$label'",
-                            localValue = localDirtyPair.second,
+                            localValue = localState.entityJsonProvider(),
                             remoteValue = wrapperJson
                         )
                         if (createdNew) conflictsCreated++
@@ -813,18 +888,26 @@ class SyncManager(private val context: Context) {
                             updatedAt = item.updatedAt,
                             deletedAt = item.deletedAt
                         )
+                        if (item.entityType == "task" || item.entityType == "streak") {
+                            pulledAlarmEntities = true
+                        }
                         pulled++
                     }
                 }
             }
 
             store.saveLastRevision(finalCursor)
+            if (!isBackground) {
+                store.setAutoSyncPaused(false)
+            }
+
+            if (pulledAlarmEntities) {
+                runCatching { AlarmScheduler.rescheduleAllAlarms(appContext, db) }
+            }
 
             // Notify widgets to refresh after pull/push
             DiaryWidgetProvider.triggerUpdate(appContext)
-            appContext.sendBroadcast(Intent(AppWidgetManager.ACTION_APPWIDGET_UPDATE).apply {
-                setPackage(appContext.packageName)
-            })
+            StreakWidgetProvider.triggerUpdate(appContext)
 
             return@withLock SyncResult(
                 pushed = totalPushed,
@@ -908,23 +991,30 @@ class SyncManager(private val context: Context) {
                 val conflict = conflictDao.getById(cid) ?: continue
                 val remoteJson = conflict.remoteValue
                 val localJson = conflict.localValue
-                if (conflict.entityType == "streak" && !remoteJson.isNullOrBlank() && !localJson.isNullOrBlank()) {
-                    val wrapper = JsonParser.parseString(remoteJson).asJsonObject
-                    val rev = wrapper.get("revision")?.asLong ?: 0L
-                    val remoteEntityJson = wrapper.get("entity").toString()
-                    val mergedEntityJson = SyncPayloadMapper.mergeStreakJsonDates(localJson, remoteEntityJson)
-                    val now = System.currentTimeMillis()
-                    val existing = db.streakDao().getStreakBySyncId(conflict.entitySyncId)
-                    val mapped = SyncPayloadMapper.streakFromJson(
-                        conflict.entitySyncId,
-                        mergedEntityJson,
-                        rev,
-                        now,
-                        null,
-                        existing
-                    ).copy(isDirty = true)
-                    db.streakDao().upsert(mapped)
+                if (conflict.entityType != "streak" || remoteJson.isNullOrBlank() || localJson.isNullOrBlank()) {
+                    // Never mark resolved silently when local_value or remote_value is missing
+                    continue
                 }
+                val wrapper = JsonParser.parseString(remoteJson).asJsonObject
+                val rev = wrapper.get("revision")?.asLong ?: 0L
+                val remoteDeletedAt = wrapper.get("deleted_at")?.let { if (it.isJsonNull) null else it.asLong }
+                val existing = db.streakDao().getStreakBySyncId(conflict.entitySyncId)
+                // Do not silently resurrect a streak that was deleted on either side
+                if (remoteDeletedAt != null || existing?.deletedAt != null) {
+                    continue
+                }
+                val remoteEntityJson = wrapper.get("entity").toString()
+                val mergedEntityJson = SyncPayloadMapper.mergeStreakJsonDates(localJson, remoteEntityJson)
+                val now = System.currentTimeMillis()
+                val mapped = SyncPayloadMapper.streakFromJson(
+                    conflict.entitySyncId,
+                    mergedEntityJson,
+                    rev,
+                    now,
+                    null,
+                    existing
+                ).withSyncedDynamicState(now).copy(isDirty = true)
+                db.streakDao().upsert(mapped)
                 conflictDao.markResolved(cid)
             }
 
@@ -938,8 +1028,14 @@ class SyncManager(private val context: Context) {
                 }
                 conflictDao.markResolved(cid)
             }
+
+            // Prune resolved conflicts to avoid unbounded growth
+            conflictDao.clearResolved()
         }
         if (acceptedIds.isNotEmpty() || rejectedIds.isNotEmpty() || mergedStreakIds.isNotEmpty()) {
+            runCatching { AlarmScheduler.rescheduleAllAlarms(appContext, db) }
+            DiaryWidgetProvider.triggerUpdate(appContext)
+            StreakWidgetProvider.triggerUpdate(appContext)
             notifyLocalMutation()
         }
     }
@@ -969,6 +1065,9 @@ class SyncManager(private val context: Context) {
             if (!resp.isSuccessful || resp.body() == null) {
                 throw IllegalStateException("Erro ao descarregar backup #$slot (${resp.code()})")
             }
+            if (countActiveLocalRecords() > 0) {
+                runCatching { saveLocalCheckpointWithDek(dek, "Antes de restaurar backup servidor #$slot") }
+            }
             val records = resp.body()!!.snapshot.records
             var restored = 0
             db.withTransaction {
@@ -987,6 +1086,10 @@ class SyncManager(private val context: Context) {
                     restored++
                 }
             }
+            runCatching { AlarmScheduler.rescheduleAllAlarms(appContext, db) }
+            DiaryWidgetProvider.triggerUpdate(appContext)
+            StreakWidgetProvider.triggerUpdate(appContext)
+            notifyLocalMutation()
             return restored
         } finally {
             dek.fill(0)
@@ -1016,6 +1119,18 @@ class SyncManager(private val context: Context) {
             val rt = store.getRefreshToken()
             executeWithRefresh(baseUrl, api) { bearer -> api.logout(bearer, LogoutRequest(rt)) }
         }
+        cancelPeriodicSync(appContext)
+        store.logout()
+    }
+
+    suspend fun deleteAccountFromServer() {
+        val (baseUrl, api) = requireApi()
+        val resp = executeWithRefresh(baseUrl, api) { bearer -> api.deleteAccount(bearer) }
+        if (!resp.isSuccessful) {
+            val err = resp.errorBody()?.string().orEmpty()
+            throw IllegalStateException("Falha ao eliminar conta (${resp.code()}): ${err.ifBlank { resp.message() }}")
+        }
+        cancelPeriodicSync(appContext)
         store.logout()
     }
 
@@ -1048,27 +1163,6 @@ class SyncManager(private val context: Context) {
         }
     }
 
-    private suspend fun readLocalDirtyState(entityType: String, syncId: String): Pair<Boolean, String>? {
-        return when (entityType) {
-            "streak" -> db.streakDao().getStreakBySyncId(syncId)?.let {
-                it.isDirty to SyncPayloadMapper.streakToJson(it)
-            }
-            "task" -> db.taskDao().getTaskBySyncId(syncId)?.let {
-                it.isDirty to SyncPayloadMapper.taskToJson(it)
-            }
-            "list" -> db.myListDao().getListBySyncId(syncId)?.let {
-                it.isDirty to SyncPayloadMapper.listToJson(it)
-            }
-            "tag" -> db.tagDao().getTagBySyncId(syncId)?.let {
-                it.isDirty to SyncPayloadMapper.tagToJson(it)
-            }
-            "diary" -> db.diaryDao().getEntryBySyncId(syncId)?.let {
-                it.isDirty to SyncPayloadMapper.diaryToJson(it)
-            }
-            else -> null
-        }
-    }
-
     private suspend fun applyRemoteEntity(
         entityType: String,
         syncId: String,
@@ -1094,13 +1188,41 @@ class SyncManager(private val context: Context) {
                 db.myListDao().upsert(mapped)
             }
             "tag" -> {
-                val existing = db.tagDao().getTagBySyncId(syncId)
-                val mapped = SyncPayloadMapper.tagFromJson(syncId, entityJson, revision, updatedAt, deletedAt, existing)
-                db.tagDao().upsert(mapped)
+                val existingBySync = db.tagDao().getTagBySyncId(syncId)
+                val mapped = SyncPayloadMapper.tagFromJson(syncId, entityJson, revision, updatedAt, deletedAt, existingBySync)
+                val existing = existingBySync ?: db.tagDao().findByNameAndTypeIgnoreCase(mapped.name, mapped.type)
+                val finalTag = if (existing != null && existingBySync == null) {
+                    mapped.copy(id = existing.id)
+                } else {
+                    mapped
+                }
+                if (existing != null && deletedAt == null && !existing.name.equals(finalTag.name, ignoreCase = false)) {
+                    val now = System.currentTimeMillis()
+                    when (finalTag.type) {
+                        "S" -> db.streakDao().renameTag(existing.name, finalTag.name, now)
+                        "T" -> db.taskDao().renameTag(existing.name, finalTag.name, now)
+                        "L" -> db.myListDao().renameTag(existing.name, finalTag.name, now)
+                    }
+                }
+                db.tagDao().upsert(finalTag)
             }
             "diary" -> {
                 val mapped = SyncPayloadMapper.diaryFromJson(syncId, entityJson, revision, updatedAt, deletedAt)
-                db.diaryDao().upsert(mapped)
+                val existingByDate = db.diaryDao().getEntryByDateIsoIncludingDeleted(mapped.dateIso)
+                val existingBySync = db.diaryDao().getEntryBySyncId(mapped.syncId)
+                // If another row with the same syncId exists on a different date, remove the stale date row first
+                if (existingBySync != null && existingBySync.dateIso != mapped.dateIso) {
+                    db.diaryDao().delete(existingBySync)
+                }
+                // If an entry already exists for this dateIso with a different syncId, keep the newer one
+                if (existingByDate != null && existingByDate.syncId != mapped.syncId) {
+                    if (mapped.updatedAt >= existingByDate.updatedAt) {
+                        db.diaryDao().delete(existingByDate)
+                        db.diaryDao().upsert(mapped)
+                    }
+                } else {
+                    db.diaryDao().upsert(mapped)
+                }
             }
         }
     }
@@ -1144,7 +1266,7 @@ class SyncManager(private val context: Context) {
         return call("Bearer $refreshed")
     }
 
-    private suspend fun refreshAccessToken(api: SyncApiService): String {
+    private suspend fun refreshAccessToken(api: SyncApiService): String = refreshMutex.withLock {
         val refreshToken = store.getRefreshToken()
             ?: throw IllegalStateException("Sessão expirada — entra novamente com Google.")
         val resp = api.refresh(RefreshRequest(refreshToken))
@@ -1153,7 +1275,7 @@ class SyncManager(private val context: Context) {
         }
         val auth = resp.body()!!
         store.saveAuthSession(auth.accessToken, auth.refreshToken, auth.email)
-        return auth.accessToken
+        auth.accessToken
     }
 
     companion object {
@@ -1161,6 +1283,7 @@ class SyncManager(private val context: Context) {
         private const val IMMEDIATE_SYNC_WORK = "MyStreaksE2eeImmediateSync"
         private const val DEBOUNCED_SYNC_WORK = "MyStreaksE2eeDebouncedSync"
         private val syncMutex = Mutex()
+        private val refreshMutex = Mutex()
         @Volatile
         private var registeredAppContext: Context? = null
 

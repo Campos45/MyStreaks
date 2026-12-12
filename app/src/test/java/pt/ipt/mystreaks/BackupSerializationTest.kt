@@ -73,6 +73,7 @@ class BackupSerializationTest {
         val parsed = BackupJsonParser.parse(legacyJson, gson)
         assertEquals(1, parsed.tags?.size)
         assertEquals("", parsed.tags?.first()?.type)
+        assertTrue(!parsed.tags?.first()?.syncId.isNullOrBlank())
 
         assertEquals(1, parsed.streaks?.size)
         val streak = parsed.streaks!!.first()

@@ -1,90 +1,127 @@
 package pt.ipt.mystreaks.ui.medals
 
 import android.os.Bundle
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.GridLayoutManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import pt.ipt.mystreaks.R
 import pt.ipt.mystreaks.data.AppDatabase
 import pt.ipt.mystreaks.databinding.ActivityMedalsBinding
+import pt.ipt.mystreaks.utils.AppPreferences
 import pt.ipt.mystreaks.utils.setInfoTooltip
 import java.util.Calendar
 
 class MedalsActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMedalsBinding
-    private val database by lazy { AppDatabase.getDatabase(this) }
+    private val database by lazy { AppDatabase.getDatabase(applicationContext) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        AppPreferences.applyDarkMode(AppPreferences.isDarkMode(this))
+        AppPreferences.applyLanguage(AppPreferences.getLanguage(this))
         super.onCreate(savedInstanceState)
         binding = ActivityMedalsBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
         binding.btnBack.setOnClickListener { finish() }
-        binding.btnBack.setInfoTooltip(getString(pt.ipt.mystreaks.R.string.cancel))
+        binding.btnBack.setInfoTooltip(getString(R.string.cancel))
         binding.rvMedals.layoutManager = GridLayoutManager(this, 2)
 
         calculateMedals()
     }
 
     private fun calculateMedals() {
-        lifecycleScope.launch(Dispatchers.IO) {
-            val streaks = database.streakDao().getAllStreaksSync().map { it.toDynamicStreak() }
-            val tasks = database.taskDao().getAllTasksSync()
+        lifecycleScope.launch {
+            try {
+                val medalsList = withContext(Dispatchers.IO) {
+                    val streaks = database.streakDao().getAllStreaksSync().map { it.toDynamicStreak() }
+                    val tasks = database.taskDao().getAllTasksSync()
 
-            // Descobre o Recorde Máximo e qual foi a Streak que o atingiu
-            val bestStreak = streaks.maxByOrNull { s -> maxOf(s.count, s.history.maxOfOrNull { it.count } ?: 0) }
-            val maxStreakEver = bestStreak?.let { maxOf(it.count, it.history.maxOfOrNull { h -> h.count } ?: 0) } ?: 0
-            val bestStreakName = bestStreak?.name
-
-            val completedTasks = tasks.filter { it.isCompleted }
-            val totalTags = database.tagDao().getAllTagsSyncList().size
-
-            // Descobre as Tarefas notáveis
-            val firstTaskName = completedTasks.minByOrNull { it.completionDate ?: Long.MAX_VALUE }?.name
-            val complexTaskName = completedTasks.find { it.subTasks.size >= 5 }?.name
-
-            var hasMadrugador = false
-            var madrugadorName: String? = null
-            var hasCoruja = false
-            var corujaName: String? = null
-            var hasFimDeSemana = false
-            var fdsName: String? = null
-
-            completedTasks.forEach { task ->
-                if (task.completionDate != null) {
-                    val cal = Calendar.getInstance().apply { timeInMillis = task.completionDate!! }
-                    val hour = cal.get(Calendar.HOUR_OF_DAY)
-                    val dayOfWeek = cal.get(Calendar.DAY_OF_WEEK)
-
-                    if (hour < 8 && !hasMadrugador) { hasMadrugador = true; madrugadorName = task.name }
-                    if (hour >= 22 && !hasCoruja) { hasCoruja = true; corujaName = task.name }
-                    if ((dayOfWeek == Calendar.SATURDAY || dayOfWeek == Calendar.SUNDAY) && !hasFimDeSemana) {
-                        hasFimDeSemana = true; fdsName = task.name
+                    val bestStreak = streaks.maxByOrNull { s -> effectiveStreakDays(s) }
+                    val maxStreakEver = bestStreak?.let { effectiveStreakDays(it) } ?: 0
+                    val bestStreakName = bestStreak?.let { s ->
+                        when (s.type) {
+                            "S" -> "${s.name} (${s.calculateBestRun()} sem.)"
+                            "M" -> "${s.name} (${s.calculateBestRun()} m.)"
+                            else -> s.name
+                        }
                     }
+
+                    val completedTasks = tasks.filter { it.isCompleted }
+                    val totalTags = database.tagDao().getAllTagsSyncList().size
+
+                    val firstTaskName = completedTasks.minByOrNull { it.completionDate ?: Long.MAX_VALUE }?.name
+                    val complexTaskName = completedTasks.find { it.subTasks.size >= 5 }?.name
+
+                    var hasMadrugador = false
+                    var madrugadorName: String? = null
+                    var hasCoruja = false
+                    var corujaName: String? = null
+                    var hasFimDeSemana = false
+                    var fdsName: String? = null
+
+                    val cal = Calendar.getInstance()
+                    completedTasks.forEach { task ->
+                        val completedAt = task.completionDate ?: return@forEach
+                        cal.timeInMillis = completedAt
+                        val hour = cal.get(Calendar.HOUR_OF_DAY)
+                        val dayOfWeek = cal.get(Calendar.DAY_OF_WEEK)
+
+                        if (hour < 8 && !hasMadrugador) {
+                            hasMadrugador = true
+                            madrugadorName = task.name
+                        }
+                        if ((hour >= 22 || hour < 5) && !hasCoruja) {
+                            hasCoruja = true
+                            corujaName = task.name
+                        }
+                        if ((dayOfWeek == Calendar.SATURDAY || dayOfWeek == Calendar.SUNDAY) && !hasFimDeSemana) {
+                            hasFimDeSemana = true
+                            fdsName = task.name
+                        }
+                    }
+
+                    listOf(
+                        Medal(getString(R.string.medal_spark_name), getString(R.string.medal_spark_desc), "🔥", maxStreakEver >= 3, bestStreakName),
+                        Medal(getString(R.string.medal_campfire_name), getString(R.string.medal_campfire_desc), "⛺", maxStreakEver >= 7, bestStreakName),
+                        Medal(getString(R.string.medal_volcano_name), getString(R.string.medal_volcano_desc), "🌋", maxStreakEver >= 30, bestStreakName),
+                        Medal(getString(R.string.medal_legend_name), getString(R.string.medal_legend_desc), "👑", maxStreakEver >= 100, bestStreakName),
+                        Medal(getString(R.string.medal_first_step_name), getString(R.string.medal_first_step_desc), "🌱", completedTasks.isNotEmpty(), firstTaskName),
+                        Medal(getString(R.string.medal_machine_name), getString(R.string.medal_machine_desc), "⚙️", completedTasks.size >= 50, null),
+                        Medal(getString(R.string.medal_perfectionist_name), getString(R.string.medal_perfectionist_desc), "🧩", complexTaskName != null, complexTaskName),
+                        Medal(getString(R.string.medal_organizer_name), getString(R.string.medal_organizer_desc), "🎨", totalTags >= 3, null),
+                        Medal(getString(R.string.medal_early_bird_name), getString(R.string.medal_early_bird_desc), "🌅", hasMadrugador, madrugadorName),
+                        Medal(getString(R.string.medal_night_owl_name), getString(R.string.medal_night_owl_desc), "🦉", hasCoruja, corujaName),
+                        Medal(getString(R.string.medal_weekend_name), getString(R.string.medal_weekend_desc), "🦸‍♂️", hasFimDeSemana, fdsName)
+                    )
+                }
+
+                if (!isFinishing && !isDestroyed) {
+                    binding.rvMedals.adapter = MedalAdapter(medalsList)
+                }
+            } catch (e: Exception) {
+                if (!isFinishing && !isDestroyed) {
+                    val msg = e.localizedMessage ?: e.javaClass.simpleName
+                    Toast.makeText(this@MedalsActivity, getString(R.string.medal_load_error, msg), Toast.LENGTH_SHORT).show()
                 }
             }
+        }
+    }
 
-            // Lista com os nomes passados no último parâmetro
-            val medalsList = listOf(
-                Medal("A Faísca", "3 dias seguidos", "🔥", maxStreakEver >= 3, bestStreakName),
-                Medal("A Fogueira", "7 dias seguidos", "⛺", maxStreakEver >= 7, bestStreakName),
-                Medal("O Vulcão", "30 dias seguidos", "🌋", maxStreakEver >= 30, bestStreakName),
-                Medal("Lenda Viva", "100 dias seguidos", "👑", maxStreakEver >= 100, bestStreakName),
-                Medal("Primeiro Passo", "1ª tarefa concluída", "🌱", completedTasks.isNotEmpty(), firstTaskName),
-                Medal("A Máquina", "50 tarefas concluídas", "⚙️", completedTasks.size >= 50, null),
-                Medal("Perfeccionista", "Tarefa com 5+ passos", "🧩", complexTaskName != null, complexTaskName),
-                Medal("Mestre da Organização", "Usar 3+ Tags", "🎨", totalTags >= 3, null),
-                Medal("O Madrugador", "Tarefa antes das 8h", "🌅", hasMadrugador, madrugadorName),
-                Medal("A Coruja", "Tarefa na última hora", "🦉", hasCoruja, corujaName),
-                Medal("Fim de Semana", "Concluir ao Sáb/Dom", "🦸‍♂️", hasFimDeSemana, fdsName)
-            )
-
-            withContext(Dispatchers.Main) {
-                binding.rvMedals.adapter = MedalAdapter(medalsList)
+    companion object {
+        fun effectiveStreakDays(streak: pt.ipt.mystreaks.data.model.Streak): Int {
+            val best = streak.calculateBestRun()
+            return when (streak.type) {
+                "S" -> best * 7
+                "M" -> best * 30
+                else -> best
             }
         }
+
+        fun isNightOwlHour(hour: Int): Boolean = hour >= 22 || hour < 5
     }
 }

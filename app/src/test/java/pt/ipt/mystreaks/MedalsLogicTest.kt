@@ -1,11 +1,16 @@
 package pt.ipt.mystreaks
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import pt.ipt.mystreaks.data.model.Streak
 import pt.ipt.mystreaks.data.model.SubTask
 import pt.ipt.mystreaks.data.model.Task
+import pt.ipt.mystreaks.ui.medals.MedalsActivity
+import pt.ipt.mystreaks.utils.DateHelper
+import java.time.LocalDate
 import java.util.Calendar
 
 class MedalsLogicTest {
@@ -75,5 +80,44 @@ class MedalsLogicTest {
         val hour = cal.get(Calendar.HOUR_OF_DAY)
 
         assertTrue("Madrugador (hour < 8)", hour < 8)
+    }
+
+    @Test
+    fun medalsActivity_effectiveStreakDaysAndNightOwlHours() {
+        val weekly = Streak(name = "Ginásio", type = "S", count = 5)
+        assertEquals(35, MedalsActivity.effectiveStreakDays(weekly))
+
+        val monthly = Streak(name = "Orçamento", type = "M", count = 2)
+        assertEquals(60, MedalsActivity.effectiveStreakDays(monthly))
+
+        assertTrue(MedalsActivity.isNightOwlHour(22))
+        assertTrue(MedalsActivity.isNightOwlHour(23))
+        assertTrue(MedalsActivity.isNightOwlHour(0))
+        assertTrue(MedalsActivity.isNightOwlHour(4))
+        assertFalse(MedalsActivity.isNightOwlHour(5))
+        assertFalse(MedalsActivity.isNightOwlHour(21))
+    }
+
+    @Test
+    fun guardaCostas_persistedStateTriggersBrokenResetAndPreservesHistory() {
+        val today = LocalDate.now()
+        val oldDays = listOf(
+            DateHelper.startOfDayMillis(today.minusDays(5)),
+            DateHelper.startOfDayMillis(today.minusDays(4)),
+            DateHelper.startOfDayMillis(today.minusDays(3))
+        )
+        val activeBeforeBreak = Streak(
+            name = "Corrida",
+            type = "D",
+            count = 3,
+            currentStartDate = oldDays.first(),
+            completedDates = oldDays
+        )
+        val reset = activeBeforeBreak.withBrokenResetIfNeeded()
+        assertNotNull(reset)
+        assertEquals(0, reset!!.count)
+        assertEquals(1, reset.history.size)
+        assertEquals(3, reset.history.first().count)
+        assertEquals(3, MedalsActivity.effectiveStreakDays(reset))
     }
 }

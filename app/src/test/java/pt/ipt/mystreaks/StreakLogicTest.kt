@@ -173,4 +173,51 @@ class StreakLogicTest {
         assertEquals(2, dynamic.count)
         assertTrue(dynamic.isCompleted)
     }
+
+    @Test
+    fun withBrokenResetIfNeeded_resetsExpiredRawStreakAndRecordsHistory() {
+        val threeDaysAgo = LocalDate.now().minusDays(3)
+        val start = dateToMillis(threeDaysAgo.minusDays(4))
+        val streak = Streak(
+            name = "Corrida",
+            type = "D",
+            count = 5,
+            isCompleted = true,
+            currentStartDate = start,
+            completedDates = listOf(dateToMillis(threeDaysAgo))
+        )
+
+        val now = System.currentTimeMillis()
+        val reset = streak.withBrokenResetIfNeeded(now)
+
+        assertTrue(reset != null)
+        assertEquals(0, reset!!.count)
+        assertFalse(reset.isCompleted)
+        assertEquals(null, reset.currentStartDate)
+        assertEquals(1, reset.history.size)
+        assertEquals(5, reset.history.first().count)
+        assertEquals(start, reset.history.first().startDate)
+        assertEquals(now, reset.history.first().endDate)
+        assertTrue(reset.isDirty)
+    }
+
+    @Test
+    fun withBrokenResetIfNeeded_returnsNullForActiveOrAlreadyZeroStreak() {
+        val today = LocalDate.now()
+        val active = Streak(
+            name = "Água",
+            type = "D",
+            count = 1,
+            completedDates = listOf(dateToMillis(today))
+        )
+        assertEquals(null, active.withBrokenResetIfNeeded())
+
+        val alreadyZero = Streak(
+            name = "Leitura",
+            type = "D",
+            count = 0,
+            completedDates = listOf(dateToMillis(today.minusDays(5)))
+        )
+        assertEquals(null, alreadyZero.withBrokenResetIfNeeded())
+    }
 }

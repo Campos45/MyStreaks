@@ -187,6 +187,17 @@ object VaultAuthDialogs {
         container.addView(etUser)
         container.addView(etPw)
 
+        val initialUrl = serverUrl.ifBlank { syncManager.store.getServerUrl() }
+        if (initialUrl.isNotBlank()) {
+            scope.launch {
+                val cfg = withContext(Dispatchers.IO) { syncManager.fetchAuthConfig(initialUrl) }
+                if (cfg != null && !cfg.localRegistrationEnabled) {
+                    rbRegister.visibility = View.GONE
+                    rbLogin.isChecked = true
+                }
+            }
+        }
+
         MaterialAlertDialogBuilder(context)
             .setTitle("Conta no Servidor CasaOS")
             .setMessage("Os teus hábitos e tarefas continuam encriptados Zero-Knowledge; a conta gere a sessão no teu servidor.")

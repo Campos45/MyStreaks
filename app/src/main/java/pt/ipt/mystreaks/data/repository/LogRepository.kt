@@ -13,5 +13,6 @@ class LogRepository(private val logDao: AppLogDao) {
     }
     suspend fun insertLog(log: AppLog) {
         logDao.insertLog(log)
+        logDao.trimOldLogs(500)
     }
 }

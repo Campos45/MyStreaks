@@ -1,10 +1,10 @@
 package pt.ipt.mystreaks.ui.medals
 
-import android.graphics.Color
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.card.MaterialCardView
 import pt.ipt.mystreaks.R
@@ -29,25 +29,24 @@ class MedalAdapter(private val medals: List<Medal>) : RecyclerView.Adapter<Medal
 
     override fun onBindViewHolder(holder: MedalViewHolder, position: Int) {
         val medal = medals[position]
+        val ctx = holder.itemView.context
         holder.tvEmoji.text = medal.emoji
         holder.tvMedalName.text = medal.name
         holder.tvMedalDesc.text = medal.description
 
         if (medal.isUnlocked) {
             holder.cardMedal.alpha = 1.0f
-            holder.cardMedal.setCardBackgroundColor(Color.parseColor("#FFF8E1"))
+            holder.cardMedal.setCardBackgroundColor(ContextCompat.getColor(ctx, R.color.medal_unlocked_bg))
 
-            // 3. Se estiver desbloqueado e tiver origem, mostra a origem!
             if (medal.source != null) {
                 holder.tvMedalSource.visibility = View.VISIBLE
-                holder.tvMedalSource.text = "Alcançado com:\n${medal.source}"
+                holder.tvMedalSource.text = ctx.getString(R.string.medal_achieved_with, medal.source)
             } else {
                 holder.tvMedalSource.visibility = View.GONE
             }
-
         } else {
-            holder.cardMedal.alpha = 0.4f
-            holder.cardMedal.setCardBackgroundColor(Color.WHITE)
+            holder.cardMedal.alpha = 0.45f
+            holder.cardMedal.setCardBackgroundColor(ContextCompat.getColor(ctx, R.color.medal_locked_bg))
             holder.tvEmoji.text = "🔒"
             holder.tvMedalSource.visibility = View.GONE
         }

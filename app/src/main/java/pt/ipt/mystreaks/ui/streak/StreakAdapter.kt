@@ -1,15 +1,11 @@
 package pt.ipt.mystreaks.ui.streak
 
-import android.content.res.ColorStateList
-import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.CheckBox
 import android.widget.ImageView
 import android.widget.TextView
-import androidx.core.view.ViewCompat
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
@@ -17,6 +13,7 @@ import com.zerobranch.layout.SwipeLayout
 import pt.ipt.mystreaks.R
 import pt.ipt.mystreaks.data.model.Streak
 import pt.ipt.mystreaks.data.model.Tag
+import pt.ipt.mystreaks.utils.TagBadgeHelper
 import pt.ipt.mystreaks.utils.setInfoTooltip
 
 class StreakAdapter(
@@ -28,11 +25,16 @@ class StreakAdapter(
 ) : ListAdapter<Streak, StreakAdapter.StreakViewHolder>(StreakDiffCallback()) {
 
     private var currentlyOpenLayout: SwipeLayout? = null
-    private var tagsList: List<Tag> = emptyList()
+    private var tagColorMap: Map<String, Int> = emptyMap()
 
     fun setTags(tags: List<Tag>) {
-        this.tagsList = tags
-        notifyDataSetChanged()
+        val newMap = TagBadgeHelper.buildColorMap(tags)
+        if (newMap != tagColorMap) {
+            tagColorMap = newMap
+            if (itemCount > 0) {
+                notifyItemRangeChanged(0, itemCount, PAYLOAD_TAGS)
+            }
+        }
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): StreakViewHolder {
@@ -44,6 +46,14 @@ class StreakAdapter(
         holder.bind(getItem(position))
     }
 
+    override fun onBindViewHolder(holder: StreakViewHolder, position: Int, payloads: MutableList<Any>) {
+        if (payloads.isNotEmpty() && payloads.all { it == PAYLOAD_TAGS }) {
+            holder.bindTag(getItem(position))
+        } else {
+            super.onBindViewHolder(holder, position, payloads)
+        }
+    }
+
     inner class StreakViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
         private val tvActivityName: TextView = itemView.findViewById(R.id.tvActivityName)
         private val tvType: TextView = itemView.findViewById(R.id.tvType)
@@ -53,44 +63,35 @@ class StreakAdapter(
         private val ivEdit: ImageView = itemView.findViewById(R.id.ivEdit)
         private val ivHistory: ImageView = itemView.findViewById(R.id.ivHistory)
         private val swipeLayout: SwipeLayout = itemView.findViewById(R.id.swipe_layout)
-        private val botoesEscondidos: View = itemView.findViewById(R.id.botoes_escondidos)
         private val btnArchive: ImageView = itemView.findViewById(R.id.btnArchive)
         private val btnDelete: ImageView = itemView.findViewById(R.id.btnDelete)
+        private var currentStreak: Streak? = null
 
-        fun bind(streak: Streak) {
-            tvActivityName.text = streak.name
-
-            // --- O UPGRADE: TEXTO DO TIPO + RELÓGIO (SE EXISTIR) ---
-            val tipoBase = when (streak.type) { "S" -> "Semanal"; "M" -> "Mensal"; else -> "Diária" }
-
-            val relogioText = if (streak.remindHour != null && streak.remindMinute != null) {
-                String.format(" • ⏰ %02d:%02d", streak.remindHour, streak.remindMinute)
-            } else {
-                ""
-            }
-
-            tvType.text = "$tipoBase$relogioText"
-            // -------------------------------------------------------
-
-            tvStreakCount.text = streak.count.toString()
-
-
-
-            cbCompleted.setOnCheckedChangeListener(null)
-            cbCompleted.isChecked = streak.isCompleted
-            cbCompleted.setOnCheckedChangeListener { _, isChecked ->
-                currentlyOpenLayout?.close(true)
-                onStreakCheckChanged(streak, isChecked)
-            }
-
-            ivEdit.setOnClickListener { currentlyOpenLayout?.close(true); onEditClicked(streak) }
-            ivHistory.setOnClickListener { currentlyOpenLayout?.close(true); onHistoryClicked(streak) }
-            btnArchive.setOnClickListener { swipeLayout.close(true); onArchiveClicked(streak) }
-            btnDelete.setOnClickListener { swipeLayout.close(true); onDeleteClicked(streak) }
-
+        init {
             ivEdit.setInfoTooltip(R.string.tooltip_edit)
             btnArchive.setInfoTooltip(R.string.tooltip_archive)
             btnDelete.setInfoTooltip(R.string.tooltip_delete)
+
+            ivEdit.setOnClickListener {
+                val streak = currentStreak ?: return@setOnClickListener
+                currentlyOpenLayout?.close(true)
+                onEditClicked(streak)
+            }
+            ivHistory.setOnClickListener {
+                val streak = currentStreak ?: return@setOnClickListener
+                currentlyOpenLayout?.close(true)
+                onHistoryClicked(streak)
+            }
+            btnArchive.setOnClickListener {
+                val streak = currentStreak ?: return@setOnClickListener
+                swipeLayout.close(true)
+                onArchiveClicked(streak)
+            }
+            btnDelete.setOnClickListener {
+                val streak = currentStreak ?: return@setOnClickListener
+                swipeLayout.close(true)
+                onDeleteClicked(streak)
+            }
 
             swipeLayout.setOnActionsListener(object : SwipeLayout.SwipeActionsListener {
                 override fun onOpen(direction: Int, isContinuous: Boolean) {
@@ -105,50 +106,47 @@ class StreakAdapter(
                     if (currentlyOpenLayout == swipeLayout) currentlyOpenLayout = null
                 }
             })
-
-            // --- FORÇA BRUTA PARA PINTAR A TAG ---
-            if (!streak.tag.isNullOrBlank()) {
-                tvTag.visibility = View.VISIBLE
-                val cleanName = streak.tag!!.trim()
-                tvTag.text = cleanName
-
-                // Removemos TODOS os espaços (até os do meio) e ignoramos maiúsculas para o Match não falhar NUNCA
-                val tagEncontrada = tagsList.find {
-                    it.name.replace("\\s+".toRegex(), "").equals(cleanName.replace("\\s+".toRegex(), ""), ignoreCase = true)
-                }
-
-                // Se não encontrar, ou se for a tag automática, vai ser #757575.
-                val finalHex = tagEncontrada?.color ?: "#757575"
-
-                try {
-                    val colorInt = Color.parseColor(finalHex)
-
-                    // 1. Obriga o Fundo a mudar (substitui regras do XML)
-                    val shape = GradientDrawable().apply {
-                        shape = GradientDrawable.RECTANGLE
-                        cornerRadius = 32f
-                        setColor(colorInt)
-                    }
-                    tvTag.background = shape
-
-                    // 2. Tira qualquer "Tint" que o XML te esteja a forçar
-                    ViewCompat.setBackgroundTintList(tvTag, ColorStateList.valueOf(colorInt))
-
-                    // 3. Texto branco para ler bem
-                    tvTag.setTextColor(Color.WHITE)
-
-                } catch (e: Exception) {
-                    tvTag.setBackgroundColor(Color.RED) // Se der erro fica vermelho choque para sabermos
-                }
-            } else {
-                tvTag.visibility = View.GONE
-            }
         }
 
+        fun bindTag(streak: Streak) {
+            currentStreak = streak
+            TagBadgeHelper.bindTagBadge(tvTag, streak.tag, tagColorMap)
+        }
+
+        fun bind(streak: Streak) {
+            currentStreak = streak
+            tvActivityName.text = streak.name
+
+            val tipoBase = when (streak.type) {
+                "S" -> "Semanal"
+                "M" -> "Mensal"
+                else -> "Diária"
+            }
+            val relogioText = if (streak.remindHour != null && streak.remindMinute != null) {
+                String.format(" • ⏰ %02d:%02d", streak.remindHour, streak.remindMinute)
+            } else {
+                ""
+            }
+            tvType.text = "$tipoBase$relogioText"
+            tvStreakCount.text = streak.count.toString()
+
+            cbCompleted.setOnCheckedChangeListener(null)
+            cbCompleted.isChecked = streak.isCompleted
+            cbCompleted.setOnCheckedChangeListener { _, isChecked ->
+                currentlyOpenLayout?.close(true)
+                onStreakCheckChanged(streak, isChecked)
+            }
+
+            TagBadgeHelper.bindTagBadge(tvTag, streak.tag, tagColorMap)
+        }
     }
 
     class StreakDiffCallback : DiffUtil.ItemCallback<Streak>() {
         override fun areItemsTheSame(oldItem: Streak, newItem: Streak): Boolean = oldItem.id == newItem.id
         override fun areContentsTheSame(oldItem: Streak, newItem: Streak): Boolean = oldItem == newItem
+    }
+
+    companion object {
+        private const val PAYLOAD_TAGS = "tags"
     }
 }

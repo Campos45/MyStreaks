@@ -1,11 +1,7 @@
 package pt.ipt.mystreaks.ui.streak
 
 import android.Manifest
-import android.app.TimePickerDialog
-import android.appwidget.AppWidgetManager
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.text.Editable
@@ -18,8 +14,10 @@ import android.widget.Toast
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
+import androidx.fragment.app.activityViewModels
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.lifecycleScope
+import androidx.room.withTransaction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -33,13 +31,16 @@ import pt.ipt.mystreaks.R
 import pt.ipt.mystreaks.ui.settings.TagDropdownAdapter
 import pt.ipt.mystreaks.ui.settings.TagViewModel
 import pt.ipt.mystreaks.data.AppDatabase
+import pt.ipt.mystreaks.data.model.AppLog
 import pt.ipt.mystreaks.data.model.Streak
 import pt.ipt.mystreaks.data.model.Tag
 import pt.ipt.mystreaks.data.repository.LogRepository
 import pt.ipt.mystreaks.data.repository.StreakRepository
-import pt.ipt.mystreaks.databinding.DialogAddStreakBinding
 import pt.ipt.mystreaks.databinding.FragmentStreaksBinding
+import pt.ipt.mystreaks.sync.SyncManager
+import pt.ipt.mystreaks.utils.AlarmScheduler
 import pt.ipt.mystreaks.utils.setInfoTooltip
+import pt.ipt.mystreaks.widget.StreakWidgetProvider
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -52,12 +53,12 @@ class StreaksFragment : Fragment(R.layout.fragment_streaks) {
     private var _binding: FragmentStreaksBinding? = null
     private val binding get() = _binding!!
 
-    private val database by lazy { AppDatabase.getDatabase(requireContext()) }
+    private val database by lazy { AppDatabase.getDatabase(requireContext().applicationContext) }
     private val repository by lazy { StreakRepository(database.streakDao()) }
-    private val viewModel: StreakViewModel by viewModels { StreakViewModelFactory(repository) }
+    private val viewModel: StreakViewModel by activityViewModels { StreakViewModelFactory(repository) }
     private val logRepository by lazy { LogRepository(database.appLogDao()) }
-    private val logViewModel: LogViewModel by viewModels { LogViewModelFactory(logRepository) }
-    private val tagViewModel: TagViewModel by viewModels()
+    private val logViewModel: LogViewModel by activityViewModels { LogViewModelFactory(logRepository) }
+    private val tagViewModel: TagViewModel by activityViewModels()
 
     private var isShowingArchive = false
     private var activeList = emptyList<Streak>()
@@ -97,10 +98,13 @@ class StreaksFragment : Fragment(R.layout.fragment_streaks) {
                         "Restaura a atividade primeiro!",
                         Toast.LENGTH_SHORT
                     ).show()
+                    adapter.notifyDataSetChanged()
                     return@StreakAdapter
                 }
 
-                val todayMidnight = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+                val zone = ZoneId.systemDefault()
+                val todayLd = LocalDate.now()
+                val todayMidnight = todayLd.atStartOfDay(zone).toInstant().toEpochMilli()
                 val updatedDates = streak.completedDates.toMutableList()
 
                 if (isChecked) {
@@ -108,34 +112,61 @@ class StreaksFragment : Fragment(R.layout.fragment_streaks) {
                         updatedDates.add(todayMidnight)
                     }
                 } else {
-                    updatedDates.remove(todayMidnight)
+                    updatedDates.removeAll { millis ->
+                        val date = Instant.ofEpochMilli(millis).atZone(zone).toLocalDate()
+                        when (streak.type) {
+                            "S" -> date.with(DayOfWeek.MONDAY) == todayLd.with(DayOfWeek.MONDAY)
+                            "M" -> date.withDayOfMonth(1) == todayLd.withDayOfMonth(1)
+                            else -> date == todayLd
+                        }
+                    }
                 }
 
-                // O model dinâmico no repositório vai calcular count e isCompleted automaticamente!
-                viewModel.update(
-                    streak.copy(
-                        completedDates = updatedDates
-                    )
+                val updatedStreak = streak.copy(completedDates = updatedDates).withSyncedDynamicState()
+                viewModel.update(updatedStreak)
+                logViewModel.registrarAcao(
+                    if (isChecked) "STREAK_CONCLUIDA" else "STREAK_DESMARCADA",
+                    if (isChecked) {
+                        "Atividade '${streak.name}' concluída (${updatedStreak.count})."
+                    } else {
+                        "Atividade '${streak.name}' desmarcada."
+                    }
                 )
 
-                requireContext().sendBroadcast(Intent(AppWidgetManager.ACTION_APPWIDGET_UPDATE).apply {
-                    setPackage(requireContext().packageName)
-                })
+                StreakWidgetProvider.triggerUpdate(requireContext())
             },
             onHistoryClicked = { showStreakHistoryDialog(it) },
             onEditClicked = { showAddStreakDialog(it) },
             onArchiveClicked = { streak ->
                 val targetArchived = !isShowingArchive
                 viewModel.update(streak.copy(isArchived = targetArchived))
+                logViewModel.registrarAcao(
+                    if (targetArchived) "STREAK_ARQUIVADA" else "STREAK_RESTAURADA",
+                    if (targetArchived) "Atividade '${streak.name}' arquivada." else "Atividade '${streak.name}' restaurada."
+                )
                 if (targetArchived) {
-                    cancelStreakAlarm(streak.id)
+                    AlarmScheduler.cancelStreakAlarm(requireContext(), streak.id)
                 } else if (streak.remindHour != null && streak.remindMinute != null) {
-                    scheduleStreakAlarm(streak.id, streak.remindHour!!, streak.remindMinute!!)
+                    AlarmScheduler.scheduleStreakAlarm(requireContext(), streak.id, streak.remindHour!!, streak.remindMinute!!)
                 }
+                StreakWidgetProvider.triggerUpdate(requireContext())
             },
             onDeleteClicked = { streak ->
                 viewModel.delete(streak)
-                cancelStreakAlarm(streak.id)
+                logViewModel.registrarAcao("STREAK_APAGADA", "Atividade '${streak.name}' eliminada.")
+                AlarmScheduler.cancelStreakAlarm(requireContext(), streak.id)
+                StreakWidgetProvider.triggerUpdate(requireContext())
+                com.google.android.material.snackbar.Snackbar.make(
+                    binding.root,
+                    "Atividade '${streak.name}' eliminada",
+                    com.google.android.material.snackbar.Snackbar.LENGTH_LONG
+                ).setAction("Desfazer") {
+                    viewModel.restore(streak)
+                    if (!streak.isArchived && streak.remindHour != null && streak.remindMinute != null) {
+                        AlarmScheduler.scheduleStreakAlarm(requireContext(), streak.id, streak.remindHour!!, streak.remindMinute!!)
+                    }
+                    StreakWidgetProvider.triggerUpdate(requireContext())
+                }.show()
             }
         )
 
@@ -146,45 +177,45 @@ class StreaksFragment : Fragment(R.layout.fragment_streaks) {
             adapter.setTags(allTags.filter { it.type == "S" })
         }
 
-        viewModel.activeStreaks.observe(viewLifecycleOwner) { streaks ->
-            activeList = streaks ?: emptyList()
-
-            // --- INÍCIO DO GUARDA-COSTAS (AUTO-RESET OTIMIZADO) ---
-            if (!hasCheckedAutoReset && activeList.isNotEmpty()) {
-                hasCheckedAutoReset = true
-                val todayLd = LocalDate.now()
+        // --- INÍCIO DO GUARDA-COSTAS (AUTO-RESET NA BD REAL) ---
+        if (!hasCheckedAutoReset) {
+            hasCheckedAutoReset = true
+            val appContext = requireContext().applicationContext
+            viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
+                val rawStreaks = database.streakDao().getActiveStreaksList()
+                val now = System.currentTimeMillis()
                 val expiredStreaksToUpdate = mutableListOf<Streak>()
+                val brokenLogs = mutableListOf<AppLog>()
 
-                activeList.forEach { streak ->
-                    if (streak.count > 0 && streak.completedDates.isNotEmpty()) {
-                        val lastDateMillis = streak.completedDates.maxOrNull() ?: 0L
-
-                        if (lastDateMillis > 0L) {
-                            val lastDateLd = Instant.ofEpochMilli(lastDateMillis).atZone(ZoneId.systemDefault()).toLocalDate()
-
-                            val isExpired = when (streak.type) {
-                                "D" -> ChronoUnit.DAYS.between(lastDateLd, todayLd) > 1
-                                "S" -> ChronoUnit.WEEKS.between(lastDateLd.with(DayOfWeek.MONDAY), todayLd.with(DayOfWeek.MONDAY)) > 1
-                                "M" -> ChronoUnit.MONTHS.between(lastDateLd.withDayOfMonth(1), todayLd.withDayOfMonth(1)) > 1
-                                else -> false
-                            }
-
-                            if (isExpired) {
-                                expiredStreaksToUpdate.add(streak.copy(count = 0))
-                            }
-                        }
+                for (streak in rawStreaks) {
+                    val reset = streak.withBrokenResetIfNeeded(now)
+                    if (reset != null) {
+                        expiredStreaksToUpdate.add(reset)
+                        brokenLogs.add(
+                            AppLog(
+                                type = "STREAK_QUEBRADA",
+                                message = "A atividade '${streak.name}' quebrou!"
+                            )
+                        )
                     }
                 }
 
                 if (expiredStreaksToUpdate.isNotEmpty()) {
-                    viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
+                    database.withTransaction {
                         database.streakDao().updateAll(expiredStreaksToUpdate)
-                        pt.ipt.mystreaks.sync.SyncManager.notifyLocalMutation()
+                        for (log in brokenLogs) {
+                            database.appLogDao().insertLog(log)
+                        }
                     }
+                    SyncManager.notifyLocalMutation()
+                    StreakWidgetProvider.triggerUpdate(appContext)
                 }
             }
-            // --- FIM DO GUARDA-COSTAS ---
+        }
+        // --- FIM DO GUARDA-COSTAS ---
 
+        viewModel.activeStreaks.observe(viewLifecycleOwner) { streaks ->
+            activeList = streaks ?: emptyList()
             if (!isShowingArchive) refreshUI()
         }
         viewModel.archivedStreaks.observe(viewLifecycleOwner) { archivedList = it ?: emptyList(); if (isShowingArchive) refreshUI() }
@@ -236,15 +267,68 @@ class StreaksFragment : Fragment(R.layout.fragment_streaks) {
         val dialogBinding = pt.ipt.mystreaks.databinding.DialogAddStreakBinding.inflate(layoutInflater)
         val isEditing = streakToEdit != null
 
-        dialogBinding.etActivityName.setTextColor(android.graphics.Color.BLACK)
-        dialogBinding.etActivityName.setHintTextColor(android.graphics.Color.DKGRAY)
-        dialogBinding.etTag.setTextColor(android.graphics.Color.BLACK)
-        dialogBinding.etTag.setHintTextColor(android.graphics.Color.DKGRAY)
-
         val streakTags = tagViewModel.allTags.value?.filter { it.type == "S" } ?: emptyList()
         dialogBinding.etTag.setAdapter(TagDropdownAdapter(requireContext(), streakTags))
         dialogBinding.etTag.setOnClickListener { dialogBinding.etTag.showDropDown() }
         dialogBinding.etTag.setOnItemClickListener { parent, _, position, _ -> dialogBinding.etTag.setText((parent.getItemAtPosition(position) as Tag).name, false) }
+
+        val selectedNotifyDays = streakToEdit?.notifyDays?.toMutableSet() ?: mutableSetOf()
+        val weekDayLabels = (1..7).map { d ->
+            DayOfWeek.of(d).getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.getDefault()).take(2)
+        }
+        fun buildNotifyGrid(type: String) {
+            dialogBinding.gridWeekly.removeAllViews()
+            dialogBinding.gridMonthly.removeAllViews()
+            when (type) {
+                "S" -> {
+                    dialogBinding.layoutSpecificDays.visibility = View.VISIBLE
+                    dialogBinding.gridWeekly.visibility = View.VISIBLE
+                    dialogBinding.gridMonthly.visibility = View.GONE
+                    dialogBinding.tvDaysHint.text = getString(R.string.nav_streaks) + " (dias da semana)"
+                    for (day in 1..7) {
+                        val chip = android.widget.ToggleButton(requireContext()).apply {
+                            textOn = weekDayLabels[day - 1]
+                            textOff = weekDayLabels[day - 1]
+                            isChecked = day in selectedNotifyDays
+                            textSize = 11f
+                            minWidth = 0
+                            minimumWidth = 0
+                            setPadding(8, 4, 8, 4)
+                            setOnCheckedChangeListener { _, checked ->
+                                if (checked) selectedNotifyDays.add(day) else selectedNotifyDays.remove(day)
+                            }
+                        }
+                        dialogBinding.gridWeekly.addView(chip)
+                    }
+                }
+                "M" -> {
+                    dialogBinding.layoutSpecificDays.visibility = View.VISIBLE
+                    dialogBinding.gridWeekly.visibility = View.GONE
+                    dialogBinding.gridMonthly.visibility = View.VISIBLE
+                    dialogBinding.tvDaysHint.text = getString(R.string.nav_streaks) + " (dias do mês)"
+                    for (day in 1..31) {
+                        val chip = android.widget.ToggleButton(requireContext()).apply {
+                            textOn = day.toString()
+                            textOff = day.toString()
+                            isChecked = day in selectedNotifyDays
+                            textSize = 11f
+                            minWidth = 0
+                            minimumWidth = 0
+                            setPadding(6, 2, 6, 2)
+                            setOnCheckedChangeListener { _, checked ->
+                                if (checked) selectedNotifyDays.add(day) else selectedNotifyDays.remove(day)
+                            }
+                        }
+                        dialogBinding.gridMonthly.addView(chip)
+                    }
+                }
+                else -> {
+                    dialogBinding.layoutSpecificDays.visibility = View.GONE
+                    dialogBinding.gridWeekly.visibility = View.GONE
+                    dialogBinding.gridMonthly.visibility = View.GONE
+                }
+            }
+        }
 
         // --- 1. LER AS HORAS GRAVADAS (Se existirem) ---
         var selectedHour = streakToEdit?.remindHour ?: 9
@@ -283,6 +367,18 @@ class StreaksFragment : Fragment(R.layout.fragment_streaks) {
                 "M" -> dialogBinding.rbMonthly.isChecked = true
                 else -> dialogBinding.rbDaily.isChecked = true
             }
+            buildNotifyGrid(streakToEdit.type)
+        }
+        dialogBinding.rgFrequency.setOnCheckedChangeListener { _, checkedId ->
+            val t = when (checkedId) {
+                R.id.rbWeekly -> "S"
+                R.id.rbMonthly -> "M"
+                else -> "D"
+            }
+            if (streakToEdit == null || streakToEdit.type != t) {
+                selectedNotifyDays.clear()
+            }
+            buildNotifyGrid(t)
         }
 
         MaterialAlertDialogBuilder(requireContext())
@@ -302,6 +398,7 @@ class StreaksFragment : Fragment(R.layout.fragment_streaks) {
                     dialogBinding.rbMonthly.isChecked -> "M"
                     else -> "D"
                 }
+                val finalNotifyDays = if (selectedType == "D") emptyList() else selectedNotifyDays.sorted()
 
                 if (name.isNotBlank()) {
                     if (finalTag != null) {
@@ -310,21 +407,26 @@ class StreaksFragment : Fragment(R.layout.fragment_streaks) {
                     }
 
                     if (isEditing) {
-                        viewModel.update(streakToEdit!!.copy(name = name, tag = finalTag, type = selectedType, remindHour = finalHour, remindMinute = finalMinute))
+                        viewModel.update(streakToEdit!!.copy(name = name, tag = finalTag, type = selectedType, remindHour = finalHour, remindMinute = finalMinute, notifyDays = finalNotifyDays))
+                        logViewModel.registrarAcao("STREAK_EDITADA", "Atividade '$name' atualizada.")
                         Toast.makeText(requireContext(), "Atualizado com sucesso!", Toast.LENGTH_SHORT).show()
-                        cancelStreakAlarm(streakToEdit.id)
+                        AlarmScheduler.cancelStreakAlarm(requireContext(), streakToEdit.id)
                         if (finalHour != null && finalMinute != null) {
-                            scheduleStreakAlarm(streakToEdit.id, finalHour, finalMinute)
+                            AlarmScheduler.scheduleStreakAlarm(requireContext(), streakToEdit.id, finalHour, finalMinute)
                         }
+                        StreakWidgetProvider.triggerUpdate(requireContext())
                     } else {
-                        val newStreak = Streak(name = name, tag = finalTag, type = selectedType, remindHour = finalHour, remindMinute = finalMinute)
+                        val appContext = requireContext().applicationContext
+                        val newStreak = Streak(name = name, tag = finalTag, type = selectedType, remindHour = finalHour, remindMinute = finalMinute, notifyDays = finalNotifyDays)
                         viewLifecycleOwner.lifecycleScope.launch {
                             val newId = withContext(Dispatchers.IO) {
                                 viewModel.insertAndGetId(newStreak)
                             }
+                            logViewModel.registrarAcao("STREAK_CRIADA", "Atividade '$name' criada.")
                             if (finalHour != null && finalMinute != null) {
-                                scheduleStreakAlarm(newId.toInt(), finalHour, finalMinute)
+                                AlarmScheduler.scheduleStreakAlarm(appContext, newId.toInt(), finalHour, finalMinute)
                             }
+                            StreakWidgetProvider.triggerUpdate(appContext)
                         }
                     }
                 }
@@ -345,6 +447,10 @@ class StreaksFragment : Fragment(R.layout.fragment_streaks) {
         // API MODERNA: Usa YearMonth em vez de Calendar
         var currentMonth = YearMonth.now()
         val monthNames = arrayOf("Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro")
+        val zone = ZoneId.systemDefault()
+        val completedLocalDates: Set<LocalDate> = streak.completedDates.mapTo(HashSet(streak.completedDates.size)) {
+            Instant.ofEpochMilli(it).atZone(zone).toLocalDate()
+        }
 
         fun updateCalendar() {
             tvMonthName.text = "${monthNames[currentMonth.monthValue - 1]} ${currentMonth.year}"
@@ -360,11 +466,11 @@ class StreaksFragment : Fragment(R.layout.fragment_streaks) {
             val daysInMonth = currentMonth.lengthOfMonth()
 
             for (i in 1..daysInMonth) {
-                val checkDateMillis = currentMonth.atDay(i).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+                val date = currentMonth.atDay(i)
                 daysList.add(
                     CalendarDay(
                         i.toString(),
-                        streak.completedDates.contains(checkDateMillis),
+                        completedLocalDates.contains(date),
                         true
                     )
                 )
@@ -418,45 +524,6 @@ class StreaksFragment : Fragment(R.layout.fragment_streaks) {
             .setView(dialogView)
             .setPositiveButton("Fechar", null)
             .show()
-    }
-
-    private fun scheduleStreakAlarm(streakId: Int, hour: Int, minute: Int) {
-        val alarmManager = requireContext().getSystemService(android.content.Context.ALARM_SERVICE) as android.app.AlarmManager
-        val intent = android.content.Intent(requireContext(), pt.ipt.mystreaks.services.StreakAlarmReceiver::class.java).apply {
-            putExtra("STREAK_ID", streakId)
-        }
-        val pendingIntent = android.app.PendingIntent.getBroadcast(
-            requireContext(), streakId, intent, android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val cal = java.util.Calendar.getInstance().apply {
-            set(java.util.Calendar.HOUR_OF_DAY, hour)
-            set(java.util.Calendar.MINUTE, minute)
-            set(java.util.Calendar.SECOND, 0)
-            set(java.util.Calendar.MILLISECOND, 0)
-            if (before(java.util.Calendar.getInstance())) add(java.util.Calendar.DATE, 1)
-        }
-
-        try {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
-                alarmManager.setExactAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, cal.timeInMillis, pendingIntent)
-            } else {
-                alarmManager.setExact(android.app.AlarmManager.RTC_WAKEUP, cal.timeInMillis, pendingIntent)
-            }
-        } catch (e: SecurityException) {
-            alarmManager.set(android.app.AlarmManager.RTC_WAKEUP, cal.timeInMillis, pendingIntent)
-        }
-    }
-
-    private fun cancelStreakAlarm(streakId: Int) {
-        val alarmManager = requireContext().getSystemService(android.content.Context.ALARM_SERVICE) as android.app.AlarmManager
-        val intent = android.content.Intent(requireContext(), pt.ipt.mystreaks.services.StreakAlarmReceiver::class.java).apply {
-            putExtra("STREAK_ID", streakId)
-        }
-        val pendingIntent = android.app.PendingIntent.getBroadcast(
-            requireContext(), streakId, intent, android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
-        )
-        alarmManager.cancel(pendingIntent)
     }
 
     override fun onDestroyView() { super.onDestroyView(); _binding = null }

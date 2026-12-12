@@ -1,47 +1,37 @@
 package pt.ipt.mystreaks.ui.diary
 
-import android.app.AlarmManager
-import android.app.PendingIntent
-import android.app.TimePickerDialog
-import android.content.Context
-import android.content.Intent
-import android.os.Build
 import android.os.Bundle
-import android.view.LayoutInflater
 import android.view.View
-import android.widget.EditText
-import android.widget.ImageView
 import android.widget.Toast
 import androidx.fragment.app.Fragment
+import androidx.fragment.app.activityViewModels
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import pt.ipt.mystreaks.R
 import pt.ipt.mystreaks.data.AppDatabase
-import pt.ipt.mystreaks.data.model.SubTask
 import pt.ipt.mystreaks.data.model.Tag
 import pt.ipt.mystreaks.data.model.Task
 import pt.ipt.mystreaks.data.repository.DiaryRepository
 import pt.ipt.mystreaks.data.repository.LogRepository
 import pt.ipt.mystreaks.data.repository.TaskRepository
-import pt.ipt.mystreaks.databinding.DialogAddTaskBinding
 import pt.ipt.mystreaks.databinding.FragmentDiaryBinding
 import pt.ipt.mystreaks.services.DiaryAlarmReceiver
-import pt.ipt.mystreaks.services.TaskAlarmReceiver
 import pt.ipt.mystreaks.ui.logs.LogViewModel
 import pt.ipt.mystreaks.ui.logs.LogViewModelFactory
-import pt.ipt.mystreaks.ui.settings.TagDropdownAdapter
 import pt.ipt.mystreaks.ui.settings.TagViewModel
 import pt.ipt.mystreaks.ui.tasks.TaskAdapter
 import pt.ipt.mystreaks.ui.tasks.TaskDialogs
+import pt.ipt.mystreaks.ui.tasks.TaskFormDialog
+import pt.ipt.mystreaks.utils.AlarmScheduler
+import pt.ipt.mystreaks.utils.DateHelper
 import pt.ipt.mystreaks.utils.setInfoTooltip
-import java.time.Instant
+import pt.ipt.mystreaks.widget.DiaryWidgetProvider
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
@@ -53,17 +43,18 @@ class DiaryFragment : Fragment(R.layout.fragment_diary) {
     private var _binding: FragmentDiaryBinding? = null
     private val binding get() = _binding!!
 
-    private val database by lazy { AppDatabase.getDatabase(requireContext()) }
+    private val database by lazy { AppDatabase.getDatabase(requireContext().applicationContext) }
     private val diaryRepository by lazy { DiaryRepository(database.diaryDao()) }
     private val taskRepository by lazy { TaskRepository(database.taskDao()) }
-    private val viewModel: DiaryViewModel by viewModels { DiaryViewModelFactory(diaryRepository, taskRepository) }
-    private val tagViewModel: TagViewModel by viewModels()
+    private val viewModel: DiaryViewModel by activityViewModels { DiaryViewModelFactory(diaryRepository, taskRepository) }
+    private val tagViewModel: TagViewModel by activityViewModels()
     private val logRepository by lazy { LogRepository(database.appLogDao()) }
-    private val logViewModel: LogViewModel by viewModels { LogViewModelFactory(logRepository) }
+    private val logViewModel: LogViewModel by activityViewModels { LogViewModelFactory(logRepository) }
 
     private var currentMonth: YearMonth = YearMonth.now()
     private var selectedDate: LocalDate = LocalDate.now()
     private var lastLoadedContent: String = ""
+    private var lastObservedDateMillis: Long? = null
     private var selectedMood: String? = null
     private var lastLoadedMood: String? = null
     private var cachedNotesDates: Set<LocalDate> = emptySet()
@@ -136,31 +127,40 @@ class DiaryFragment : Fragment(R.layout.fragment_diary) {
             onTaskUpdate = { updatedTask ->
                 viewModel.updateTask(updatedTask)
                 if (updatedTask.isCompleted) {
-                    cancelTaskAlarm(updatedTask.id, updatedTask.name)
+                    AlarmScheduler.cancelAllTaskAlarms(requireContext(), updatedTask.id, updatedTask.name)
                 } else if (updatedTask.dueDate != null) {
-                    scheduleTaskAlarm(updatedTask.id, updatedTask.name, updatedTask.dueDate)
+                    AlarmScheduler.scheduleTaskDueAlarm(requireContext(), updatedTask.id, updatedTask.name, updatedTask.dueDate)
+                    AlarmScheduler.scheduleTaskWeekReminder(requireContext(), updatedTask.id, updatedTask.name, updatedTask.dueDate, updatedTask.reminderMinutesBefore)
                 }
-                pt.ipt.mystreaks.widget.DiaryWidgetProvider.triggerUpdate(requireContext())
+                DiaryWidgetProvider.triggerUpdate(requireContext())
             },
             onEditClicked = { task -> showAddTaskForDayDialog(task) },
             onArchiveClicked = { task ->
                 viewModel.updateTask(task.copy(isArchived = true))
-                cancelTaskAlarm(task.id, task.name)
-                pt.ipt.mystreaks.widget.DiaryWidgetProvider.triggerUpdate(requireContext())
+                AlarmScheduler.cancelAllTaskAlarms(requireContext(), task.id, task.name)
+                DiaryWidgetProvider.triggerUpdate(requireContext())
                 Snackbar.make(binding.root, getString(R.string.archive), Snackbar.LENGTH_LONG)
                     .setAction(getString(R.string.undo)) {
                         viewModel.updateTask(task.copy(isArchived = false))
-                        pt.ipt.mystreaks.widget.DiaryWidgetProvider.triggerUpdate(requireContext())
+                        if (!task.isCompleted && task.dueDate != null) {
+                            AlarmScheduler.scheduleTaskDueAlarm(requireContext(), task.id, task.name, task.dueDate)
+                            AlarmScheduler.scheduleTaskWeekReminder(requireContext(), task.id, task.name, task.dueDate, task.reminderMinutesBefore)
+                        }
+                        DiaryWidgetProvider.triggerUpdate(requireContext())
                     }.show()
             },
             onDeleteClicked = { task ->
                 viewModel.deleteTask(task)
-                cancelTaskAlarm(task.id, task.name)
-                pt.ipt.mystreaks.widget.DiaryWidgetProvider.triggerUpdate(requireContext())
+                AlarmScheduler.cancelAllTaskAlarms(requireContext(), task.id, task.name)
+                DiaryWidgetProvider.triggerUpdate(requireContext())
                 Snackbar.make(binding.root, getString(R.string.delete), Snackbar.LENGTH_LONG)
                     .setAction(getString(R.string.undo)) {
                         viewModel.restoreTask(task)
-                        pt.ipt.mystreaks.widget.DiaryWidgetProvider.triggerUpdate(requireContext())
+                        if (!task.isCompleted && !task.isArchived && task.dueDate != null) {
+                            AlarmScheduler.scheduleTaskDueAlarm(requireContext(), task.id, task.name, task.dueDate)
+                            AlarmScheduler.scheduleTaskWeekReminder(requireContext(), task.id, task.name, task.dueDate, task.reminderMinutesBefore)
+                        }
+                        DiaryWidgetProvider.triggerUpdate(requireContext())
                     }.show()
             },
             onCompleteRequested = { candidateTask, onCancel ->
@@ -169,8 +169,8 @@ class DiaryFragment : Fragment(R.layout.fragment_diary) {
                     task = candidateTask,
                     onComplete = { completedTask ->
                         viewModel.updateTask(completedTask)
-                        cancelTaskAlarm(completedTask.id, completedTask.name)
-                        pt.ipt.mystreaks.widget.DiaryWidgetProvider.triggerUpdate(requireContext())
+                        AlarmScheduler.cancelAllTaskAlarms(requireContext(), completedTask.id, completedTask.name)
+                        DiaryWidgetProvider.triggerUpdate(requireContext())
                         logViewModel.registrarAcao("DIARIO_TAREFA", "Concluiu '${completedTask.name}' no Diário")
                     },
                     onCancel = onCancel
@@ -221,13 +221,21 @@ class DiaryFragment : Fragment(R.layout.fragment_diary) {
 
     private fun setupObservers() {
         viewModel.currentDayEntry.observe(viewLifecycleOwner) { entry ->
+            val targetDateMillis = DateHelper.startOfDayMillis(selectedDate)
+            val dateChanged = lastObservedDateMillis != targetDateMillis
+            lastObservedDateMillis = targetDateMillis
+
             val text = entry?.content ?: ""
             lastLoadedContent = text
-            selectedMood = entry?.mood
             lastLoadedMood = entry?.mood
-            updateMoodSelectionUI()
-            if (binding.etDiaryContent.text.toString() != text) {
-                binding.etDiaryContent.setText(text)
+
+            if (dateChanged || !binding.etDiaryContent.hasFocus()) {
+                selectedMood = entry?.mood
+                updateMoodSelectionUI()
+                val currentText = binding.etDiaryContent.text.toString()
+                if (dateChanged || currentText.trim() != text.trim()) {
+                    binding.etDiaryContent.setText(text)
+                }
             }
         }
 
@@ -303,173 +311,70 @@ class DiaryFragment : Fragment(R.layout.fragment_diary) {
     }
 
     private fun showAddTaskForDayDialog(taskToEdit: Task?) {
-        val dialogBinding = DialogAddTaskBinding.inflate(layoutInflater)
-        val isEditing = taskToEdit != null
-
-        // Pre-fill dueDate with selected day at 09:00
-        var selectedDueDate: Long = taskToEdit?.dueDate
-            ?: selectedDate.atTime(9, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-
         val taskTags = tagViewModel.allTags.value?.filter { it.type == "T" } ?: emptyList()
-        val customAdapter = TagDropdownAdapter(requireContext(), taskTags)
-        dialogBinding.etTag.setAdapter(customAdapter)
-        dialogBinding.etTag.setOnClickListener { dialogBinding.etTag.showDropDown() }
-        dialogBinding.etTag.setOnItemClickListener { parent, _, position, _ ->
-            val selectedTag = parent.getItemAtPosition(position) as Tag
-            dialogBinding.etTag.setText(selectedTag.name, false)
-        }
+        val isEditing = taskToEdit != null
+        val defaultDue = selectedDate.atTime(9, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val appContext = requireContext().applicationContext
 
-        val formatter = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")
-        val initialZdt = Instant.ofEpochMilli(selectedDueDate).atZone(ZoneId.systemDefault()).toLocalDateTime()
-        dialogBinding.btnDatePicker.text = getString(R.string.task_due, initialZdt.format(formatter))
-
-        if (isEditing) {
-            dialogBinding.tvDialogTitle.text = getString(R.string.edit_task_title)
-            dialogBinding.etTaskName.setText(taskToEdit?.name)
-            dialogBinding.etTag.setText(taskToEdit?.tag ?: "", false)
-            dialogBinding.etTaskNotes.setText(taskToEdit?.notes ?: "")
-            dialogBinding.ratingPriority.rating = taskToEdit?.priority?.toFloat() ?: 3.0f
-        } else {
-            dialogBinding.tvDialogTitle.text = getString(R.string.diary_add_task)
-            dialogBinding.ratingPriority.rating = 3.0f
-        }
-
-        dialogBinding.btnDatePicker.setOnClickListener {
-            val currentZdt = Instant.ofEpochMilli(selectedDueDate).atZone(ZoneId.systemDefault()).toLocalDateTime()
-            android.app.DatePickerDialog(requireContext(), { _, year, month, dayOfMonth ->
-                val pickedDate = LocalDate.of(year, month + 1, dayOfMonth)
-                TimePickerDialog(requireContext(), { _, hourOfDay, minute ->
-                    val zdt = pickedDate.atTime(hourOfDay, minute).atZone(ZoneId.systemDefault())
-                    selectedDueDate = zdt.toInstant().toEpochMilli()
-                    dialogBinding.btnDatePicker.text = getString(R.string.task_due, zdt.toLocalDateTime().format(formatter))
-                }, currentZdt.hour, currentZdt.minute, true).show()
-            }, currentZdt.year, currentZdt.monthValue - 1, currentZdt.dayOfMonth).show()
-        }
-
-        fun addSubtaskField(text: String = "") {
-            val fieldView = LayoutInflater.from(requireContext()).inflate(R.layout.item_subtask_input, dialogBinding.layoutSubtaskFields, false)
-            val editText = fieldView.findViewById<EditText>(R.id.etSubtaskName)
-            val btnRemove = fieldView.findViewById<ImageView>(R.id.btnRemoveSubtask)
-            val btnUp = fieldView.findViewById<ImageView>(R.id.btnUpSubtask)
-            val btnDown = fieldView.findViewById<ImageView>(R.id.btnDownSubtask)
-
-            editText.setText(text)
-            btnRemove.setOnClickListener { dialogBinding.layoutSubtaskFields.removeView(fieldView) }
-            btnUp.setOnClickListener {
-                val parent = dialogBinding.layoutSubtaskFields
-                val idx = parent.indexOfChild(fieldView)
-                if (idx > 0) { parent.removeView(fieldView); parent.addView(fieldView, idx - 1) }
+        TaskFormDialog.show(
+            context = requireContext(),
+            layoutInflater = layoutInflater,
+            taskTags = taskTags,
+            taskToEdit = taskToEdit,
+            defaultDueDateMillis = defaultDue,
+            customCreateTitle = getString(R.string.diary_add_task)
+        ) { result ->
+            if (result.tag != null) {
+                val exists = taskTags.any { it.name.trim().equals(result.tag, true) }
+                if (!exists) tagViewModel.insert(Tag(name = result.tag, color = "#757575", type = "T"))
             }
-            btnDown.setOnClickListener {
-                val parent = dialogBinding.layoutSubtaskFields
-                val idx = parent.indexOfChild(fieldView)
-                if (idx < parent.childCount - 1) { parent.removeView(fieldView); parent.addView(fieldView, idx + 1) }
-            }
-            dialogBinding.layoutSubtaskFields.addView(fieldView)
-        }
 
-        if (isEditing) {
-            taskToEdit?.subTasks?.forEach { addSubtaskField(it.name) }
-        }
-        dialogBinding.btnAddSubtask.setOnClickListener { addSubtaskField() }
-
-        MaterialAlertDialogBuilder(requireContext())
-            .setView(dialogBinding.root)
-            .setPositiveButton(R.string.save) { dialog, _ ->
-                val taskName = dialogBinding.etTaskName.text.toString().trim()
-                val tagName = dialogBinding.etTag.text.toString().trim()
-                val finalTag = tagName.ifEmpty { null }
-                val priorityValue = dialogBinding.ratingPriority.rating.toInt().coerceIn(1, 5)
-                val finalNotes = dialogBinding.etTaskNotes.text.toString().trim().ifEmpty { null }
-
-                if (finalTag != null) {
-                    val exists = tagViewModel.allTags.value?.any { it.name.trim().equals(finalTag, true) && it.type == "T" } ?: false
-                    if (!exists) tagViewModel.insert(Tag(name = finalTag, color = "#757575", type = "T"))
+            if (isEditing) {
+                val updated = taskToEdit!!.copy(
+                    name = result.name,
+                    subTasks = result.subTasks,
+                    tag = result.tag,
+                    notes = result.notes,
+                    dueDate = result.dueDate,
+                    priority = result.priority
+                )
+                viewModel.updateTask(updated)
+                AlarmScheduler.cancelAllTaskAlarms(appContext, taskToEdit.id, taskToEdit.name)
+                if (!updated.isCompleted && !updated.isArchived && result.dueDate != null) {
+                    AlarmScheduler.scheduleTaskDueAlarm(appContext, taskToEdit.id, result.name, result.dueDate)
+                    AlarmScheduler.scheduleTaskWeekReminder(appContext, taskToEdit.id, result.name, result.dueDate, updated.reminderMinutesBefore)
                 }
-
-                if (taskName.isNotBlank()) {
-                    val newSubTasksList = mutableListOf<SubTask>()
-                    for (i in 0 until dialogBinding.layoutSubtaskFields.childCount) {
-                        val row = dialogBinding.layoutSubtaskFields.getChildAt(i)
-                        val text = row.findViewById<EditText>(R.id.etSubtaskName)?.text?.toString()?.trim() ?: ""
-                        if (text.isNotBlank()) {
-                            val wasCompleted = taskToEdit?.subTasks?.find { it.name == text }?.isCompleted ?: false
-                            newSubTasksList.add(SubTask(name = text, isCompleted = wasCompleted))
-                        }
-                    }
-
-                    if (isEditing) {
-                        viewModel.updateTask(
-                            taskToEdit!!.copy(
-                                name = taskName,
-                                subTasks = newSubTasksList,
-                                tag = finalTag,
-                                notes = finalNotes,
-                                dueDate = selectedDueDate,
-                                priority = priorityValue
-                            )
-                        )
-                        scheduleTaskAlarm(taskToEdit.id, taskName, selectedDueDate)
-                    } else {
-                        val newTask = Task(
-                            name = taskName,
-                            subTasks = newSubTasksList,
-                            tag = finalTag,
-                            notes = finalNotes,
-                            dueDate = selectedDueDate,
-                            priority = priorityValue
-                        )
-                        viewLifecycleOwner.lifecycleScope.launch {
-                            val newId = withContext(Dispatchers.IO) {
-                                viewModel.insertTaskAndGetId(newTask)
-                            }
-                            scheduleTaskAlarm(newId.toInt(), taskName, selectedDueDate)
-                            DiaryAlarmReceiver.scheduleDailyReminder(requireContext())
-                            logViewModel.registrarAcao("DIARIO_TAREFA", "Criou tarefa '$taskName' para $selectedDate")
-                        }
-                    }
-                }
-                dialog.dismiss()
-            }
-            .setNegativeButton(R.string.cancel) { dialog, _ -> dialog.dismiss() }
-            .show()
-    }
-
-    private fun scheduleTaskAlarm(taskId: Int, taskName: String, dueDate: Long?) {
-        if (dueDate == null || dueDate <= System.currentTimeMillis()) return
-        val alarmManager = requireContext().getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val intent = Intent(requireContext(), TaskAlarmReceiver::class.java).apply {
-            putExtra("TASK_NAME", taskName)
-        }
-        val pendingIntent = PendingIntent.getBroadcast(
-            requireContext(), taskId, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, dueDate, pendingIntent)
+                DiaryWidgetProvider.triggerUpdate(appContext)
             } else {
-                alarmManager.setExact(AlarmManager.RTC_WAKEUP, dueDate, pendingIntent)
+                val newTask = Task(
+                    name = result.name,
+                    subTasks = result.subTasks,
+                    tag = result.tag,
+                    notes = result.notes,
+                    dueDate = result.dueDate,
+                    priority = result.priority
+                )
+                val day = selectedDate
+                viewLifecycleOwner.lifecycleScope.launch {
+                    val newId = withContext(Dispatchers.IO) {
+                        viewModel.insertTaskAndGetId(newTask)
+                    }
+                    if (result.dueDate != null) {
+                        AlarmScheduler.scheduleTaskAlarms(appContext, newTask.copy(id = newId.toInt()))
+                    }
+                    DiaryAlarmReceiver.scheduleDailyReminder(appContext)
+                    DiaryWidgetProvider.triggerUpdate(appContext)
+                    logViewModel.registrarAcao("DIARIO_TAREFA", "Criou tarefa '${result.name}' para $day")
+                }
             }
-        } catch (e: SecurityException) {
-            alarmManager.set(AlarmManager.RTC_WAKEUP, dueDate, pendingIntent)
         }
-    }
-
-    private fun cancelTaskAlarm(taskId: Int, taskName: String) {
-        val alarmManager = requireContext().getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val intent = Intent(requireContext(), TaskAlarmReceiver::class.java).apply {
-            putExtra("TASK_NAME", taskName)
-        }
-        val pendingIntent = PendingIntent.getBroadcast(
-            requireContext(), taskId, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        alarmManager.cancel(pendingIntent)
     }
 
     override fun onPause() {
         super.onPause()
         if (_binding != null) {
             autoSaveCurrentNoteIfChanged()
+            DiaryWidgetProvider.triggerUpdate(requireContext())
         }
     }
 

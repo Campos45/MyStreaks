@@ -1,15 +1,11 @@
 package pt.ipt.mystreaks.ui.week
 
-import android.app.AlarmManager
-import android.app.PendingIntent
+import android.app.AlertDialog
 import android.app.TimePickerDialog
-import android.content.Context
-import android.content.Intent
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.os.Build
 import android.os.Bundle
 import android.text.TextUtils
 import android.view.Gravity
@@ -20,7 +16,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
-import androidx.fragment.app.viewModels
+import androidx.fragment.app.activityViewModels
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.Dispatchers
@@ -32,11 +28,12 @@ import pt.ipt.mystreaks.data.repository.LogRepository
 import pt.ipt.mystreaks.data.repository.TaskRepository
 import pt.ipt.mystreaks.databinding.DialogWeekActivityBinding
 import pt.ipt.mystreaks.databinding.FragmentWeekBinding
-import pt.ipt.mystreaks.services.TaskAlarmReceiver
 import pt.ipt.mystreaks.ui.logs.LogViewModel
 import pt.ipt.mystreaks.ui.logs.LogViewModelFactory
+import pt.ipt.mystreaks.ui.tasks.TaskDialogs
 import pt.ipt.mystreaks.ui.tasks.TaskViewModel
 import pt.ipt.mystreaks.ui.tasks.TaskViewModelFactory
+import pt.ipt.mystreaks.utils.AlarmScheduler
 import pt.ipt.mystreaks.utils.DateHelper
 import pt.ipt.mystreaks.utils.WeekRecurrenceHelper
 import pt.ipt.mystreaks.utils.setInfoTooltip
@@ -55,18 +52,32 @@ class WeekFragment : Fragment(R.layout.fragment_week) {
     private var _binding: FragmentWeekBinding? = null
     private val binding get() = _binding!!
 
-    private val database by lazy { AppDatabase.getDatabase(requireContext()) }
+    private val database by lazy { AppDatabase.getDatabase(requireContext().applicationContext) }
     private val taskRepository by lazy { TaskRepository(database.taskDao()) }
-    private val taskViewModel: TaskViewModel by viewModels { TaskViewModelFactory(taskRepository) }
+    private val taskViewModel: TaskViewModel by activityViewModels { TaskViewModelFactory(taskRepository) }
     private val logRepository by lazy { LogRepository(database.appLogDao()) }
-    private val logViewModel: LogViewModel by viewModels { LogViewModelFactory(logRepository) }
+    private val logViewModel: LogViewModel by activityViewModels { LogViewModelFactory(logRepository) }
 
     private var currentWeekStart: LocalDate = LocalDate.now().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
     private var allScheduledTasks: List<Task> = emptyList()
+    private var lastRenderedWeekStart: LocalDate? = null
+    private var lastRenderedToday: LocalDate? = null
+    private var lastRenderedWeekTasks: List<Task>? = null
+
+    private class DayColumnHolder(
+        var dayDate: LocalDate,
+        val tvDom: TextView,
+        val tvDow: TextView,
+        val tasksContainer: LinearLayout
+    )
+
+    private val dayHolders = ArrayList<DayColumnHolder>(7)
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         _binding = FragmentWeekBinding.bind(view)
+
+        initWeekColumns()
 
         binding.btnPrevWeek.setOnClickListener {
             currentWeekStart = currentWeekStart.minusWeeks(1)
@@ -91,20 +102,8 @@ class WeekFragment : Fragment(R.layout.fragment_week) {
         renderWeek()
     }
 
-    private fun refreshFromCombined() {
-        val pending = taskViewModel.pendingTasks.value ?: emptyList()
-        val completed = taskViewModel.completedTasks.value ?: emptyList()
-        allScheduledTasks = (pending + completed).filter { !it.isArchived && it.dueDate != null }
-        renderWeek()
-    }
-
-    private fun renderWeek() {
-        if (_binding == null) return
-        val locale = Locale.getDefault()
-        val rangeFmt = DateTimeFormatter.ofPattern("dd MMM", locale)
-        val weekEnd = currentWeekStart.plusDays(6)
-        binding.tvWeekRange.text = "${currentWeekStart.format(rangeFmt)} - ${weekEnd.format(rangeFmt)}"
-
+    private fun initWeekColumns() {
+        dayHolders.clear()
         binding.weekHeaderRow.removeAllViews()
         binding.weekColumnsContainer.removeAllViews()
 
@@ -117,36 +116,29 @@ class WeekFragment : Fragment(R.layout.fragment_week) {
             getString(R.string.diary_day_sat),
             getString(R.string.diary_day_sun)
         )
-
-        val today = LocalDate.now()
         val dp = resources.displayMetrics.density
+        val ctx = requireContext()
 
         for (i in 0 until 7) {
-            val dayDate = currentWeekStart.plusDays(i.toLong())
-            val isToday = dayDate == today
+            val initialDate = currentWeekStart.plusDays(i.toLong())
+            lateinit var holder: DayColumnHolder
 
-            // Header cell: Day of week + Day of month
-            val headerCell = LinearLayout(requireContext()).apply {
+            val headerCell = LinearLayout(ctx).apply {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
                 setPadding(2, (6 * dp).toInt(), 2, (6 * dp).toInt())
-                setOnClickListener { showAddOrEditWeekActivityDialog(dayDate, null) }
+                setOnClickListener { showAddOrEditWeekActivityDialog(holder.dayDate, null) }
             }
 
-            val tvDow = TextView(requireContext()).apply {
+            val tvDow = TextView(ctx).apply {
                 text = dayNames[i]
                 textSize = 11f
                 gravity = Gravity.CENTER
                 setTypeface(null, Typeface.BOLD)
-                setTextColor(
-                    if (isToday) ContextCompat.getColor(requireContext(), R.color.primary)
-                    else ContextCompat.getColor(requireContext(), R.color.text_secondary)
-                )
             }
 
-            val tvDom = TextView(requireContext()).apply {
-                text = dayDate.dayOfMonth.toString()
+            val tvDom = TextView(ctx).apply {
                 textSize = 14f
                 gravity = Gravity.CENTER
                 setTypeface(null, Typeface.BOLD)
@@ -154,57 +146,127 @@ class WeekFragment : Fragment(R.layout.fragment_week) {
                 layoutParams = LinearLayout.LayoutParams(size, size).apply {
                     topMargin = (2 * dp).toInt()
                 }
-                if (isToday) {
-                    setBackgroundResource(R.drawable.bg_diary_day_selected)
-                    setTextColor(Color.WHITE)
-                } else {
-                    setTextColor(ContextCompat.getColor(requireContext(), R.color.text_primary))
-                }
             }
 
             headerCell.addView(tvDow)
             headerCell.addView(tvDom)
             binding.weekHeaderRow.addView(headerCell)
 
-            // Column body for this day
-            val dayColumn = LinearLayout(requireContext()).apply {
+            val dayColumn = LinearLayout(ctx).apply {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                     setMargins((2 * dp).toInt(), 0, (2 * dp).toInt(), 0)
                 }
                 orientation = LinearLayout.VERTICAL
                 minimumHeight = (360 * dp).toInt()
                 setPadding((2 * dp).toInt(), (4 * dp).toInt(), (2 * dp).toInt(), (16 * dp).toInt())
-                setOnClickListener { showAddOrEditWeekActivityDialog(dayDate, null) }
+                setOnClickListener { showAddOrEditWeekActivityDialog(holder.dayDate, null) }
             }
 
-            val startMillis = DateHelper.startOfDayMillis(dayDate)
-            val endMillis = DateHelper.endOfDayMillis(dayDate)
-            val dayTasks = allScheduledTasks
-                .filter { it.dueDate != null && it.dueDate!! in startMillis..endMillis }
-                .sortedBy { it.dueDate }
-
-            for (task in dayTasks) {
-                dayColumn.addView(createActivityCard(dayDate, task, dp))
+            val tasksContainer = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
             }
 
-            // Subtle "+ Add" hint at bottom of column
-            val addHint = TextView(requireContext()).apply {
+            val addHint = TextView(ctx).apply {
                 text = "+"
                 textSize = 16f
                 gravity = Gravity.CENTER
-                setTextColor(ContextCompat.getColor(requireContext(), R.color.text_secondary))
+                setTextColor(ContextCompat.getColor(ctx, R.color.text_secondary))
                 alpha = 0.5f
                 setPadding(0, (8 * dp).toInt(), 0, (8 * dp).toInt())
-                setOnClickListener { showAddOrEditWeekActivityDialog(dayDate, null) }
+                setOnClickListener { showAddOrEditWeekActivityDialog(holder.dayDate, null) }
             }
-            dayColumn.addView(addHint)
 
+            dayColumn.addView(tasksContainer)
+            dayColumn.addView(addHint)
             binding.weekColumnsContainer.addView(dayColumn)
+
+            holder = DayColumnHolder(initialDate, tvDom, tvDow, tasksContainer)
+            dayHolders.add(holder)
         }
     }
 
-    private fun createActivityCard(dayDate: LocalDate, task: Task, dp: Float): View {
-        val card = LinearLayout(requireContext()).apply {
+    private fun refreshFromCombined() {
+        val pending = taskViewModel.pendingTasks.value ?: emptyList()
+        val completed = taskViewModel.completedTasks.value ?: emptyList()
+        allScheduledTasks = (pending + completed).filter { !it.isArchived && it.dueDate != null }
+        renderWeek()
+    }
+
+    private fun renderWeek() {
+        if (_binding == null || dayHolders.size != 7) return
+        val weekEnd = currentWeekStart.plusDays(6)
+        val weekStartMillis = DateHelper.startOfDayMillis(currentWeekStart)
+        val weekEndMillis = DateHelper.endOfDayMillis(weekEnd)
+
+        val visibleWeekTasks = allScheduledTasks
+            .filter { it.dueDate != null && it.dueDate!! in weekStartMillis..weekEndMillis }
+            .sortedWith(compareBy<Task> { it.dueDate }.thenBy { it.id })
+
+        val today = LocalDate.now()
+        if (lastRenderedWeekStart == currentWeekStart &&
+            lastRenderedToday == today &&
+            lastRenderedWeekTasks == visibleWeekTasks
+        ) {
+            return
+        }
+        lastRenderedWeekStart = currentWeekStart
+        lastRenderedToday = today
+        lastRenderedWeekTasks = visibleWeekTasks
+
+        val locale = Locale.getDefault()
+        val rangeFmt = DateTimeFormatter.ofPattern("dd MMM", locale)
+        binding.tvWeekRange.text = "${currentWeekStart.format(rangeFmt)} - ${weekEnd.format(rangeFmt)}"
+
+        val ctx = requireContext()
+        val dp = resources.displayMetrics.density
+        val primaryColor = ContextCompat.getColor(ctx, R.color.primary)
+        val secondaryColor = ContextCompat.getColor(ctx, R.color.text_secondary)
+        val primaryTextColor = ContextCompat.getColor(ctx, R.color.text_primary)
+        val zone = ZoneId.systemDefault()
+
+        val tasksByDay = visibleWeekTasks.groupBy {
+            Instant.ofEpochMilli(it.dueDate!!).atZone(zone).toLocalDate()
+        }
+
+        for (i in 0 until 7) {
+            val holder = dayHolders[i]
+            val dayDate = currentWeekStart.plusDays(i.toLong())
+            holder.dayDate = dayDate
+            val isToday = dayDate == today
+
+            holder.tvDow.setTextColor(if (isToday) primaryColor else secondaryColor)
+            holder.tvDom.text = dayDate.dayOfMonth.toString()
+            if (isToday) {
+                holder.tvDom.setBackgroundResource(R.drawable.bg_diary_day_selected)
+                holder.tvDom.setTextColor(Color.WHITE)
+            } else {
+                holder.tvDom.background = null
+                holder.tvDom.setTextColor(primaryTextColor)
+            }
+
+            holder.tasksContainer.removeAllViews()
+            val dayTasks = tasksByDay[dayDate].orEmpty()
+            for (task in dayTasks) {
+                holder.tasksContainer.addView(
+                    createActivityCard(dayDate, task, dp, primaryColor, secondaryColor)
+                )
+            }
+        }
+    }
+
+    private fun createActivityCard(
+        dayDate: LocalDate,
+        task: Task,
+        dp: Float,
+        primaryColor: Int,
+        secondaryColor: Int
+    ): View {
+        val ctx = requireContext()
+        val card = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -214,11 +276,7 @@ class WeekFragment : Fragment(R.layout.fragment_week) {
             }
             setPadding((5 * dp).toInt(), (6 * dp).toInt(), (5 * dp).toInt(), (6 * dp).toInt())
 
-            val bgColor = if (task.isCompleted) {
-                Color.parseColor("#30808080")
-            } else {
-                ContextCompat.getColor(requireContext(), R.color.primary)
-            }
+            val bgColor = if (task.isCompleted) COMPLETED_CARD_BG else primaryColor
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 8 * dp
@@ -227,28 +285,30 @@ class WeekFragment : Fragment(R.layout.fragment_week) {
             setOnClickListener { showActivityDetailsDialog(dayDate, task) }
         }
 
-        val timeFmt = DateTimeFormatter.ofPattern("HH:mm")
-        val startZdt = Instant.ofEpochMilli(task.dueDate!!).atZone(ZoneId.systemDefault()).toLocalTime()
+        val zone = ZoneId.systemDefault()
+        val startZdt = Instant.ofEpochMilli(task.dueDate!!).atZone(zone).toLocalTime()
         val timeText = if (task.endDate != null) {
-            val endZdt = Instant.ofEpochMilli(task.endDate!!).atZone(ZoneId.systemDefault()).toLocalTime()
-            "${startZdt.format(timeFmt)}-${endZdt.format(timeFmt)}"
+            val endZdt = Instant.ofEpochMilli(task.endDate!!).atZone(zone).toLocalTime()
+            "${startZdt.format(TIME_FMT)}-${endZdt.format(TIME_FMT)}"
         } else {
-            startZdt.format(timeFmt)
+            startZdt.format(TIME_FMT)
         }
 
-        val tvTime = TextView(requireContext()).apply {
+        val textColor = if (task.isCompleted) secondaryColor else Color.WHITE
+
+        val tvTime = TextView(ctx).apply {
             text = timeText
             textSize = 9.5f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(if (task.isCompleted) ContextCompat.getColor(requireContext(), R.color.text_secondary) else Color.WHITE)
+            setTextColor(textColor)
             maxLines = 1
         }
 
-        val tvName = TextView(requireContext()).apply {
+        val tvName = TextView(ctx).apply {
             text = task.name
             textSize = 11f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(if (task.isCompleted) ContextCompat.getColor(requireContext(), R.color.text_secondary) else Color.WHITE)
+            setTextColor(textColor)
             maxLines = 3
             ellipsize = TextUtils.TruncateAt.END
             if (task.isCompleted) {
@@ -262,19 +322,21 @@ class WeekFragment : Fragment(R.layout.fragment_week) {
     }
 
     private fun showActivityDetailsDialog(dayDate: LocalDate, task: Task) {
-        val timeFmt = DateTimeFormatter.ofPattern("HH:mm")
-        val dateFmt = DateTimeFormatter.ofPattern("dd/MM/yyyy")
-        val startTime = Instant.ofEpochMilli(task.dueDate!!).atZone(ZoneId.systemDefault()).toLocalTime().format(timeFmt)
+        val zone = ZoneId.systemDefault()
+        val startTime = Instant.ofEpochMilli(task.dueDate!!).atZone(zone).toLocalTime().format(TIME_FMT)
         val endTime = task.endDate?.let {
-            Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalTime().format(timeFmt)
+            Instant.ofEpochMilli(it).atZone(zone).toLocalTime().format(TIME_FMT)
         }
         val timeRange = if (endTime != null) "$startTime - $endTime" else startTime
 
         val details = buildString {
-            append("📅 ${dayDate.format(dateFmt)}\n")
+            append("📅 ${dayDate.format(DATE_FMT)}\n")
             append("⏰ $timeRange\n")
             if (!task.notes.isNullOrBlank()) {
                 append("\n📝 ${task.notes}")
+            }
+            if (task.isCompleted && !task.completionNote.isNullOrBlank()) {
+                append("\n\n✅ ${task.completionNote}")
             }
         }
 
@@ -282,28 +344,65 @@ class WeekFragment : Fragment(R.layout.fragment_week) {
             .setTitle(task.name)
             .setMessage(details)
             .setPositiveButton(if (task.isCompleted) "Reabrir" else getString(R.string.btn_complete_with_note)) { _, _ ->
-                val newState = !task.isCompleted
-                taskViewModel.update(
-                    task.copy(
-                        isCompleted = newState,
-                        completionDate = if (newState) System.currentTimeMillis() else null
+                if (!task.isCompleted) {
+                    TaskDialogs.showCompletionNoteDialog(
+                        context = requireContext(),
+                        task = task,
+                        onComplete = { completedTask ->
+                            taskViewModel.update(completedTask)
+                            AlarmScheduler.cancelAllTaskAlarms(requireContext(), completedTask.id, completedTask.name)
+                            DiaryWidgetProvider.triggerUpdate(requireContext())
+                            logViewModel.registrarAcao("SEMANA", "Concluiu atividade '${completedTask.name}'")
+                        },
+                        onCancel = {}
                     )
-                )
-                if (newState) {
-                    cancelWeekReminder(task.id, task.name)
                 } else {
-                    scheduleWeekReminder(task.id, task.name, task.dueDate, task.reminderMinutesBefore)
+                    taskViewModel.update(
+                        task.copy(
+                            isCompleted = false,
+                            completionDate = null,
+                            completionNote = null
+                        )
+                    )
+                    AlarmScheduler.scheduleTaskDueAlarm(requireContext(), task.id, task.name, task.dueDate)
+                    AlarmScheduler.scheduleTaskWeekReminder(requireContext(), task.id, task.name, task.dueDate, task.reminderMinutesBefore)
+                    DiaryWidgetProvider.triggerUpdate(requireContext())
+                    logViewModel.registrarAcao("SEMANA", "Reabriu atividade '${task.name}'")
                 }
-                DiaryWidgetProvider.triggerUpdate(requireContext())
             }
-            .setNeutralButton(getString(R.string.tooltip_edit).substringBefore(" ")) { _, _ ->
+            .setNeutralButton(R.string.action_edit) { _, _ ->
                 showAddOrEditWeekActivityDialog(dayDate, task)
             }
             .setNegativeButton(R.string.delete) { _, _ ->
-                cancelWeekReminder(task.id, task.name)
-                taskViewModel.delete(task)
-                DiaryWidgetProvider.triggerUpdate(requireContext())
-                Toast.makeText(requireContext(), R.string.delete, Toast.LENGTH_SHORT).show()
+                val recId = task.recurrenceId
+                if (recId != null) {
+                    MaterialAlertDialogBuilder(requireContext())
+                        .setTitle(R.string.delete)
+                        .setMessage(getString(R.string.week_delete_series_prompt))
+                        .setPositiveButton(R.string.week_delete_single) { _, _ ->
+                            AlarmScheduler.cancelAllTaskAlarms(requireContext(), task.id, task.name)
+                            taskViewModel.delete(task)
+                            DiaryWidgetProvider.triggerUpdate(requireContext())
+                        }
+                        .setNegativeButton(R.string.week_delete_series) { _, _ ->
+                            val appCtx = requireContext().applicationContext
+                            viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
+                                val deleted = taskRepository.deleteByRecurrenceId(recId)
+                                for (t in deleted) {
+                                    AlarmScheduler.cancelAllTaskAlarms(appCtx, t.id, t.name)
+                                }
+                                DiaryWidgetProvider.triggerUpdate(appCtx)
+                            }
+                            logViewModel.registrarAcao("SEMANA", "Eliminou série '${task.name}'")
+                        }
+                        .setNeutralButton(R.string.cancel, null)
+                        .show()
+                } else {
+                    AlarmScheduler.cancelAllTaskAlarms(requireContext(), task.id, task.name)
+                    taskViewModel.delete(task)
+                    DiaryWidgetProvider.triggerUpdate(requireContext())
+                    Toast.makeText(requireContext(), R.string.delete, Toast.LENGTH_SHORT).show()
+                }
             }
             .show()
     }
@@ -361,15 +460,10 @@ class WeekFragment : Fragment(R.layout.fragment_week) {
             dialogBinding.layoutRecurrenceSection.visibility = View.GONE
         } else {
             dialogBinding.layoutRecurrenceSection.visibility = View.VISIBLE
-            val shortDays = listOf(
-                DayOfWeek.MONDAY to "S",
-                DayOfWeek.TUESDAY to "T",
-                DayOfWeek.WEDNESDAY to "Q",
-                DayOfWeek.THURSDAY to "Q",
-                DayOfWeek.FRIDAY to "S",
-                DayOfWeek.SATURDAY to "S",
-                DayOfWeek.SUNDAY to "D"
-            )
+            val locale = Locale.getDefault()
+            val shortDays = DayOfWeek.values().map { dow ->
+                dow to dow.getDisplayName(java.time.format.TextStyle.NARROW, locale).uppercase(locale)
+            }
             shortDays.forEach { (dow, label) ->
                 val cb = CheckBox(requireContext()).apply {
                     text = label
@@ -423,17 +517,25 @@ class WeekFragment : Fragment(R.layout.fragment_week) {
             }, endTime.hour, endTime.minute, true).show()
         }
 
-        MaterialAlertDialogBuilder(requireContext())
+        val dialog = MaterialAlertDialogBuilder(requireContext())
             .setView(dialogBinding.root)
-            .setPositiveButton(R.string.save) { dialog, _ ->
+            .setPositiveButton(R.string.save, null)
+            .setNegativeButton(R.string.cancel, null)
+            .create()
+
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val name = dialogBinding.etWeekTaskName.text.toString().trim()
                 val desc = dialogBinding.etWeekTaskDesc.text.toString().trim().ifEmpty { null }
 
                 if (name.isBlank()) {
-                    Toast.makeText(requireContext(), "O nome da tarefa não pode estar vazio", Toast.LENGTH_SHORT).show()
-                    return@setPositiveButton
+                    val err = "O nome da tarefa não pode estar vazio"
+                    dialogBinding.etWeekTaskName.error = err
+                    Toast.makeText(requireContext(), err, Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
                 }
 
+                val appContext = requireContext().applicationContext
                 if (isEditing) {
                     val startMillis = dayDate.atTime(startTime).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
                     val endMillis = dayDate.atTime(endTime).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
@@ -446,7 +548,11 @@ class WeekFragment : Fragment(R.layout.fragment_week) {
                             reminderMinutesBefore = reminderMinutes
                         )
                     )
-                    scheduleWeekReminder(taskToEdit.id, name, startMillis, reminderMinutes)
+                    AlarmScheduler.cancelAllTaskAlarms(appContext, taskToEdit.id, taskToEdit.name)
+                    if (!taskToEdit.isCompleted && !taskToEdit.isArchived) {
+                        AlarmScheduler.scheduleTaskDueAlarm(appContext, taskToEdit.id, name, startMillis)
+                        AlarmScheduler.scheduleTaskWeekReminder(appContext, taskToEdit.id, name, startMillis, reminderMinutes)
+                    }
                     logViewModel.registrarAcao("SEMANA", "Editou atividade '$name' ($dayDate)")
                 } else {
                     val targetDates = when (dialogBinding.rgRecurrenceMode.checkedRadioButtonId) {
@@ -483,64 +589,27 @@ class WeekFragment : Fragment(R.layout.fragment_week) {
                         val ids = taskRepository.insertAll(tasksToInsert)
                         tasksToInsert.forEachIndexed { idx, task ->
                             val id = ids.getOrNull(idx)?.toInt() ?: return@forEachIndexed
-                            scheduleWeekReminder(id, task.name, task.dueDate, reminderMinutes)
+                            AlarmScheduler.scheduleTaskAlarms(appContext, task.copy(id = id))
                         }
+                        DiaryWidgetProvider.triggerUpdate(appContext)
                     }
                     logViewModel.registrarAcao("SEMANA", "Adicionou atividade '$name' (${tasksToInsert.size} dia(s))")
                 }
-                DiaryWidgetProvider.triggerUpdate(requireContext())
+                DiaryWidgetProvider.triggerUpdate(appContext)
                 dialog.dismiss()
             }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
-    }
-
-    private fun scheduleWeekReminder(taskId: Int, taskName: String, startMillis: Long?, minutesBefore: Int?) {
-        if (startMillis == null || minutesBefore == null) return
-        val triggerAt = startMillis - minutesBefore * 60_000L
-        if (triggerAt <= System.currentTimeMillis()) return
-
-        val alarmManager = requireContext().getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val intent = Intent(requireContext(), TaskAlarmReceiver::class.java).apply {
-            putExtra("TASK_NAME", taskName)
-            putExtra("TASK_ID", taskId + 50_000)
-            putExtra("IS_WEEK_REMINDER", true)
-            putExtra("MINUTES_BEFORE", minutesBefore)
         }
-        val pendingIntent = PendingIntent.getBroadcast(
-            requireContext(),
-            taskId + 50_000,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
-            } else {
-                alarmManager.setExact(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
-            }
-        } catch (e: SecurityException) {
-            alarmManager.set(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
-        }
-    }
-
-    private fun cancelWeekReminder(taskId: Int, taskName: String) {
-        val alarmManager = requireContext().getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val intent = Intent(requireContext(), TaskAlarmReceiver::class.java).apply {
-            putExtra("TASK_NAME", taskName)
-            putExtra("TASK_ID", taskId + 50_000)
-        }
-        val pendingIntent = PendingIntent.getBroadcast(
-            requireContext(),
-            taskId + 50_000,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        alarmManager.cancel(pendingIntent)
+        dialog.show()
     }
 
     override fun onDestroyView() {
         super.onDestroyView()
         _binding = null
+    }
+
+    companion object {
+        private val TIME_FMT = DateTimeFormatter.ofPattern("HH:mm")
+        private val DATE_FMT = DateTimeFormatter.ofPattern("dd/MM/yyyy")
+        private val COMPLETED_CARD_BG = Color.parseColor("#30808080")
     }
 }

@@ -19,4 +19,8 @@
 
     <color name="black">#000000</color>
     <color name="white">#FFFFFF</color>
+
+    <color name="medal_unlocked_bg">#FFF8E1</color>
+    <color name="medal_locked_bg">#FFFFFF</color>
+    <color name="calendar_day_text">#333333</color>
 </resources>

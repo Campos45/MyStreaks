@@ -24,7 +24,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Sala de Troféus 🏆"
+            android:text="@string/medals_hall_title"
             android:textSize="24sp"
             android:textStyle="bold"
             android:textColor="@color/text_primary"/>

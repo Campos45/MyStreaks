@@ -10,6 +10,7 @@ class TaskRepository(private val taskDao: TaskDao) {
     val pendingTasks: Flow<List<Task>> = taskDao.getPendingTasks()
     val completedTasks: Flow<List<Task>> = taskDao.getCompletedTasks()
     val allTasksWithDueDate: Flow<List<Task>> = taskDao.getAllTasksWithDueDate()
+    val taskDueDates: Flow<List<Long>> = taskDao.getTaskDueDatesFlow()
 
     fun getTasksByDateRange(startOfDay: Long, endOfDay: Long): Flow<List<Task>> {
         return taskDao.getTasksByDateRange(startOfDay, endOfDay)
@@ -53,6 +54,13 @@ class TaskRepository(private val taskDao: TaskDao) {
     suspend fun delete(task: Task) {
         taskDao.softDelete(task.id, System.currentTimeMillis())
         SyncManager.notifyLocalMutation()
+    }
+
+    suspend fun deleteByRecurrenceId(recurrenceId: String): List<Task> {
+        val tasks = taskDao.getTasksByRecurrenceIdSync(recurrenceId)
+        taskDao.softDeleteByRecurrenceId(recurrenceId, System.currentTimeMillis())
+        SyncManager.notifyLocalMutation()
+        return tasks
     }
 
     suspend fun restore(task: Task) {

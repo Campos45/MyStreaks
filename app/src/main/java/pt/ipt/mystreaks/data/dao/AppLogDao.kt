@@ -13,9 +13,11 @@ interface AppLogDao {
     @Insert
     suspend fun insertLog(log: AppLog)
 
-    // Caso no futuro queiras criar um ecrã para ler os logs, já temos a query pronta!
-    @Query("SELECT * FROM logs_table ORDER BY timestamp DESC")
+    @Query("SELECT * FROM logs_table ORDER BY timestamp DESC LIMIT 500")
     fun getAllLogs(): Flow<List<AppLog>>
+
+    @Query("DELETE FROM logs_table WHERE id NOT IN (SELECT id FROM logs_table ORDER BY timestamp DESC LIMIT :keepCount)")
+    suspend fun trimOldLogs(keepCount: Int = 500)
 
     @Query("SELECT * FROM logs_table")
     suspend fun getAllLogsSync(): List<AppLog>

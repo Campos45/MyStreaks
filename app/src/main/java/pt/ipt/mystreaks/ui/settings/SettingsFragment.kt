@@ -3,11 +3,9 @@ package pt.ipt.mystreaks.ui.settings
 import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
-import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.view.View
-import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -15,7 +13,8 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.fragment.app.Fragment
-import androidx.lifecycle.ViewModelProvider
+import androidx.fragment.app.activityViewModels
+import androidx.lifecycle.Observer
 import androidx.lifecycle.asLiveData
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -39,10 +38,12 @@ import pt.ipt.mystreaks.ui.auth.VaultAuthDialogs
 import pt.ipt.mystreaks.ui.logs.LogsActivity
 import pt.ipt.mystreaks.ui.main.MainActivity
 import pt.ipt.mystreaks.ui.medals.MedalsActivity
+import pt.ipt.mystreaks.utils.AlarmScheduler
 import pt.ipt.mystreaks.utils.AppPreferences
-import pt.ipt.mystreaks.utils.DateHelper
 import pt.ipt.mystreaks.utils.HexagonColorPickerView
 import pt.ipt.mystreaks.utils.setInfoTooltip
+import pt.ipt.mystreaks.widget.DiaryWidgetProvider
+import pt.ipt.mystreaks.widget.StreakWidgetProvider
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 
@@ -51,13 +52,14 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
     private var _binding: FragmentSettingsBinding? = null
     private val binding get() = _binding!!
 
-    private lateinit var tagViewModel: TagViewModel
-    private val database by lazy { AppDatabase.getDatabase(requireContext()) }
-    private val syncManager by lazy { SyncManager(requireContext()) }
+    private val tagViewModel: TagViewModel by activityViewModels()
+    private val database by lazy { AppDatabase.getDatabase(requireContext().applicationContext) }
+    private val syncManager by lazy { SyncManager(requireContext().applicationContext) }
     private val gson = Gson()
 
     private val exportLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         uri?.let {
+            val appContext = context?.applicationContext ?: return@let
             viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
                 try {
                     val streaks = database.streakDao().getAllStreaksSync()
@@ -69,14 +71,18 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                     val backup = MyFullBackup(streaks, tasks, lists, tags, diaryEntries)
                     val json = gson.toJson(backup)
 
-                    requireContext().contentResolver.openOutputStream(it)?.use { os ->
-                        OutputStreamWriter(os).use { writer -> writer.write(json) }
+                    val os = appContext.contentResolver.openOutputStream(it)
+                        ?: throw IllegalStateException("Não foi possível abrir o ficheiro para escrita.")
+                    os.use { stream ->
+                        OutputStreamWriter(stream).use { writer -> writer.write(json) }
                     }
                     withContext(Dispatchers.Main) {
+                        if (!isAdded) return@withContext
                         Toast.makeText(requireContext(), "Backup exportado! 📤", Toast.LENGTH_SHORT).show()
                     }
                 } catch (e: Exception) {
                     withContext(Dispatchers.Main) {
+                        if (!isAdded) return@withContext
                         Toast.makeText(requireContext(), "Erro: ${e.message}", Toast.LENGTH_SHORT).show()
                     }
                 }
@@ -84,79 +90,23 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
         }
     }
 
-    private val importLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    private val importLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let {
+            val appContext = context?.applicationContext ?: return@let
             viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
                 try {
-                    val input = requireContext().contentResolver.openInputStream(it)
+                    val input = appContext.contentResolver.openInputStream(it)
                         ?: throw IllegalStateException("Não foi possível abrir o ficheiro.")
                     val json = InputStreamReader(input).use { reader -> reader.readText() }
                     syncManager.restoreBackupJson(json)
 
-                    // 2. RECONSTRUIR OS ALARMES NO ANDROID USANDO OS IDs REAIS DA BD
-                    val alarmManager = requireContext().getSystemService(android.content.Context.ALARM_SERVICE) as android.app.AlarmManager
-
-                    database.taskDao().getAllTasksSync().forEach { task ->
-                        val safeDueDate = task.dueDate
-                        if (!task.isCompleted && !task.isArchived && safeDueDate != null && safeDueDate > System.currentTimeMillis()) {
-                            val intent = Intent(requireContext(), pt.ipt.mystreaks.services.TaskAlarmReceiver::class.java).apply {
-                                putExtra("TASK_ID", task.id)
-                                putExtra("TASK_NAME", task.name)
-                            }
-                            val pendingIntent = android.app.PendingIntent.getBroadcast(
-                                requireContext(), task.id, intent, android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
-                            )
-                            try {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                                    alarmManager.setExactAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, safeDueDate, pendingIntent)
-                                } else {
-                                    alarmManager.setExact(android.app.AlarmManager.RTC_WAKEUP, safeDueDate, pendingIntent)
-                                }
-                            } catch (e: SecurityException) {
-                                alarmManager.set(android.app.AlarmManager.RTC_WAKEUP, safeDueDate, pendingIntent)
-                            }
-                        }
-                    }
-
-                    database.streakDao().getAllStreaksSync().forEach { streak ->
-                        val safeHour = streak.remindHour
-                        val safeMinute = streak.remindMinute
-                        if (!streak.isArchived && safeHour != null && safeMinute != null) {
-                            val intent = Intent(requireContext(), pt.ipt.mystreaks.services.StreakAlarmReceiver::class.java).apply {
-                                putExtra("STREAK_ID", streak.id)
-                            }
-                            val pendingIntent = android.app.PendingIntent.getBroadcast(
-                                requireContext(), streak.id, intent, android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
-                            )
-
-                            val cal = java.util.Calendar.getInstance().apply {
-                                set(java.util.Calendar.HOUR_OF_DAY, safeHour)
-                                set(java.util.Calendar.MINUTE, safeMinute)
-                                set(java.util.Calendar.SECOND, 0)
-                                if (before(java.util.Calendar.getInstance())) add(java.util.Calendar.DATE, 1)
-                            }
-
-                            try {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                                    alarmManager.setExactAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, cal.timeInMillis, pendingIntent)
-                                } else {
-                                    alarmManager.setExact(android.app.AlarmManager.RTC_WAKEUP, cal.timeInMillis, pendingIntent)
-                                }
-                            } catch (e: SecurityException) {
-                                alarmManager.set(android.app.AlarmManager.RTC_WAKEUP, cal.timeInMillis, pendingIntent)
-                            }
-                        }
-                    }
-
                     withContext(Dispatchers.Main) {
-                        pt.ipt.mystreaks.widget.DiaryWidgetProvider.triggerUpdate(requireContext())
-                        requireContext().sendBroadcast(Intent(android.appwidget.AppWidgetManager.ACTION_APPWIDGET_UPDATE).apply {
-                            setPackage(requireContext().packageName)
-                        })
+                        if (!isAdded) return@withContext
                         Toast.makeText(requireContext(), "Importado com sucesso e Alarmes reativados! 📥⏰", Toast.LENGTH_LONG).show()
                     }
                 } catch (e: Exception) {
                     withContext(Dispatchers.Main) {
+                        if (!isAdded) return@withContext
                         val detail = e.localizedMessage?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
                         Toast.makeText(requireContext(), "Erro ao importar: $detail", Toast.LENGTH_LONG).show()
                     }
@@ -168,7 +118,6 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         _binding = FragmentSettingsBinding.bind(view)
-        tagViewModel = ViewModelProvider(this)[TagViewModel::class.java]
 
         // Dark Mode Switch
         val isDark = AppPreferences.isDarkMode(requireContext())
@@ -193,13 +142,32 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
         binding.btnMedals.setOnClickListener { startActivity(Intent(requireContext(), MedalsActivity::class.java)) }
         binding.btnLogs.setOnClickListener { startActivity(Intent(requireContext(), LogsActivity::class.java)) }
 
+        fun refreshDiaryReminderLabel() {
+            val h = AppPreferences.getDiaryReminderHour(requireContext())
+            val m = AppPreferences.getDiaryReminderMinute(requireContext())
+            binding.tvDiaryReminderTime.text = String.format("%02d:%02d", h, m)
+        }
+        refreshDiaryReminderLabel()
+        binding.btnDiaryReminder.setOnClickListener {
+            val curH = AppPreferences.getDiaryReminderHour(requireContext())
+            val curM = AppPreferences.getDiaryReminderMinute(requireContext())
+            android.app.TimePickerDialog(requireContext(), { _, hourOfDay, minute ->
+                AppPreferences.setDiaryReminderTime(requireContext(), hourOfDay, minute)
+                pt.ipt.mystreaks.services.DiaryAlarmReceiver.scheduleDailyReminder(requireContext())
+                refreshDiaryReminderLabel()
+                Toast.makeText(requireContext(), getString(R.string.diary_reminder_updated, hourOfDay, minute), Toast.LENGTH_SHORT).show()
+            }, curH, curM, true).show()
+        }
+
+        binding.btnTrash.setOnClickListener { showTrashDialog() }
+
         binding.btnExportData.setOnClickListener {
             val options = arrayOf("📤 Exportar Backup", "📥 Importar Backup")
             MaterialAlertDialogBuilder(requireContext())
                 .setTitle("Backup")
                 .setItems(options) { _, which ->
                     if (which == 0) exportLauncher.launch("MyStreaks_Backup.json")
-                    else importLauncher.launch("application/json")
+                    else importLauncher.launch(arrayOf("application/json", "*/*"))
                 }.show()
         }
 
@@ -312,13 +280,19 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
         }
 
         binding.btnLogoutSync.setOnClickListener {
+            val appContext = requireContext().applicationContext
             viewLifecycleOwner.lifecycleScope.launch {
                 withContext(Dispatchers.IO) { syncManager.logoutFromServer() }
-                SyncManager.cancelPeriodicSync(requireContext())
+                SyncManager.cancelPeriodicSync(appContext)
+                if (!isAdded) return@launch
                 refreshSyncUI()
                 Toast.makeText(requireContext(), "Conta desligada.", Toast.LENGTH_SHORT).show()
                 (activity as? MainActivity)?.launchWelcomeLogin()
             }
+        }
+
+        binding.btnDeleteAccount.setOnClickListener {
+            showDeleteAccountDialog()
         }
 
         binding.btnChangeMasterPw.setOnClickListener {
@@ -431,11 +405,11 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                 refreshSyncUI()
                 handleKeyBundleState(keyBundleState)
             } catch (e: GetCredentialCancellationException) {
-                Toast.makeText(requireContext(), "Login cancelado.", Toast.LENGTH_SHORT).show()
+                if (isAdded) Toast.makeText(requireContext(), "Login cancelado.", Toast.LENGTH_SHORT).show()
             } catch (e: pt.ipt.mystreaks.sync.ServerTlsException) {
-                showLoginErrorDialog(serverUrl, e.message ?: "Erro HTTPS/TLS", allowHttpSwitch = true)
+                if (isAdded) showLoginErrorDialog(serverUrl, e.message ?: "Erro HTTPS/TLS", allowHttpSwitch = true)
             } catch (e: Exception) {
-                showLoginErrorDialog(serverUrl, e.message ?: e.javaClass.simpleName, allowHttpSwitch = serverUrl.startsWith("https://"))
+                if (isAdded) showLoginErrorDialog(serverUrl, e.message ?: e.javaClass.simpleName, allowHttpSwitch = serverUrl.startsWith("https://"))
             } finally {
                 if (_binding != null) binding.btnGoogleSignIn.isEnabled = true
             }
@@ -529,6 +503,7 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
         viewLifecycleOwner.lifecycleScope.launch {
             try {
                 val res = withContext(Dispatchers.IO) { syncManager.syncNow() }
+                if (!isAdded) return@launch
                 refreshSyncUI()
                 Toast.makeText(
                     requireContext(),
@@ -539,7 +514,9 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                     openConflictsDialog()
                 }
             } catch (e: Exception) {
-                Toast.makeText(requireContext(), "Erro no sync: ${e.message}", Toast.LENGTH_LONG).show()
+                if (isAdded) {
+                    Toast.makeText(requireContext(), "Erro no sync: ${e.message}", Toast.LENGTH_LONG).show()
+                }
             } finally {
                 if (_binding != null) binding.btnSyncNow.isEnabled = true
             }
@@ -551,6 +528,7 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
             val conflicts = withContext(Dispatchers.IO) {
                 database.syncConflictDao().getUnresolvedConflictsSync()
             }
+            if (!isAdded) return@launch
             if (conflicts.isEmpty()) {
                 Toast.makeText(requireContext(), "Sem conflitos pendentes.", Toast.LENGTH_SHORT).show()
                 return@launch
@@ -560,6 +538,7 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                     withContext(Dispatchers.IO) {
                         syncManager.resolveConflicts(accepted, rejected, merged)
                     }
+                    if (!isAdded) return@launch
                     Toast.makeText(requireContext(), "Conflitos resolvidos!", Toast.LENGTH_SHORT).show()
                     if (rejected.isNotEmpty() || merged.isNotEmpty()) {
                         performSyncNow()
@@ -609,9 +588,10 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                 viewLifecycleOwner.lifecycleScope.launch {
                     try {
                         withContext(Dispatchers.IO) { syncManager.changeMasterPassword(cur, nw) }
-                        Toast.makeText(ctx, "Master Password atualizada!", Toast.LENGTH_SHORT).show()
+                        if (!isAdded) return@launch
+                        Toast.makeText(requireContext(), "Master Password atualizada!", Toast.LENGTH_SHORT).show()
                     } catch (e: Exception) {
-                        Toast.makeText(ctx, "Erro: ${e.message}", Toast.LENGTH_LONG).show()
+                        if (isAdded) Toast.makeText(requireContext(), "Erro: ${e.message}", Toast.LENGTH_LONG).show()
                     }
                 }
             }
@@ -623,6 +603,7 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
         viewLifecycleOwner.lifecycleScope.launch {
             try {
                 val devices = withContext(Dispatchers.IO) { syncManager.getDevices() }
+                if (!isAdded) return@launch
                 if (devices.isEmpty()) {
                     Toast.makeText(requireContext(), "Sem dispositivos ativos.", Toast.LENGTH_SHORT).show()
                     return@launch
@@ -643,9 +624,10 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                                 viewLifecycleOwner.lifecycleScope.launch {
                                     try {
                                         withContext(Dispatchers.IO) { syncManager.revokeDevice(chosen.id) }
+                                        if (!isAdded) return@launch
                                         Toast.makeText(requireContext(), "Dispositivo revogado.", Toast.LENGTH_SHORT).show()
                                     } catch (e: Exception) {
-                                        Toast.makeText(requireContext(), "Erro: ${e.message}", Toast.LENGTH_LONG).show()
+                                        if (isAdded) Toast.makeText(requireContext(), "Erro: ${e.message}", Toast.LENGTH_LONG).show()
                                     }
                                 }
                             }
@@ -655,7 +637,7 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                     .setNegativeButton(R.string.ok, null)
                     .show()
             } catch (e: Exception) {
-                Toast.makeText(requireContext(), "Erro: ${e.message}", Toast.LENGTH_LONG).show()
+                if (isAdded) Toast.makeText(requireContext(), "Erro: ${e.message}", Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -664,7 +646,7 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
         viewLifecycleOwner.lifecycleScope.launch {
             try {
                 val slots = withContext(Dispatchers.IO) { syncManager.getBackupStatus() }
-                val validSlots = slots.filter { it.exists && it.sha256Valid }
+                if (!isAdded) return@launch
                 val items = slots.map { s ->
                     val state = when {
                         !s.exists -> "Vazio"
@@ -691,9 +673,10 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                                         val count = withContext(Dispatchers.IO) {
                                             syncManager.restoreFromServerBackupSlot(slot.slot)
                                         }
+                                        if (!isAdded) return@launch
                                         Toast.makeText(requireContext(), "$count registo(s) restaurado(s)!", Toast.LENGTH_LONG).show()
                                     } catch (e: Exception) {
-                                        Toast.makeText(requireContext(), "Erro: ${e.message}", Toast.LENGTH_LONG).show()
+                                        if (isAdded) Toast.makeText(requireContext(), "Erro: ${e.message}", Toast.LENGTH_LONG).show()
                                     }
                                 }
                             }
@@ -704,17 +687,165 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                         viewLifecycleOwner.lifecycleScope.launch {
                             try {
                                 withContext(Dispatchers.IO) { syncManager.triggerServerBackup() }
+                                if (!isAdded) return@launch
                                 Toast.makeText(requireContext(), "Backup rotativo SHA-256 executado!", Toast.LENGTH_SHORT).show()
                             } catch (e: Exception) {
-                                Toast.makeText(requireContext(), "Erro: ${e.message}", Toast.LENGTH_LONG).show()
+                                if (isAdded) Toast.makeText(requireContext(), "Erro: ${e.message}", Toast.LENGTH_LONG).show()
                             }
                         }
                     }
                     .setNegativeButton(R.string.ok, null)
                     .show()
             } catch (e: Exception) {
-                Toast.makeText(requireContext(), "Erro: ${e.message}", Toast.LENGTH_LONG).show()
+                if (isAdded) Toast.makeText(requireContext(), "Erro: ${e.message}", Toast.LENGTH_LONG).show()
             }
+        }
+    }
+
+    private fun showDeleteAccountDialog() {
+        val ctx = requireContext()
+        MaterialAlertDialogBuilder(ctx)
+            .setTitle(R.string.sync_delete_account_title)
+            .setMessage(R.string.sync_delete_account_msg)
+            .setPositiveButton(R.string.delete) { _, _ ->
+                // Double confirmation
+                val etConfirm = EditText(ctx).apply {
+                    hint = "ELIMINAR"
+                }
+                val wrap = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(48, 16, 48, 8)
+                    addView(etConfirm)
+                }
+                MaterialAlertDialogBuilder(ctx)
+                    .setTitle(R.string.sync_delete_account_confirm_title)
+                    .setMessage(R.string.sync_delete_account_confirm_msg)
+                    .setView(wrap)
+                    .setPositiveButton(R.string.sync_delete_account) { _, _ ->
+                        if (etConfirm.text.toString().trim().uppercase() != "ELIMINAR" &&
+                            etConfirm.text.toString().trim().uppercase() != "DELETE"
+                        ) {
+                            Toast.makeText(ctx, R.string.sync_delete_account_mismatch, Toast.LENGTH_SHORT).show()
+                            return@setPositiveButton
+                        }
+                        viewLifecycleOwner.lifecycleScope.launch {
+                            try {
+                                withContext(Dispatchers.IO) { syncManager.deleteAccountFromServer() }
+                                if (!isAdded) return@launch
+                                refreshSyncUI()
+                                Toast.makeText(requireContext(), R.string.sync_delete_account_done, Toast.LENGTH_LONG).show()
+                                (activity as? MainActivity)?.launchWelcomeLogin()
+                            } catch (e: Exception) {
+                                if (isAdded) {
+                                    Toast.makeText(requireContext(), "Erro: ${e.message}", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
+                    }
+                    .setNegativeButton(R.string.cancel, null)
+                    .show()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun showTrashDialog() {
+        data class TrashItem(val type: String, val label: String, val intId: Int? = null, val strId: String? = null)
+        viewLifecycleOwner.lifecycleScope.launch {
+            val items = withContext(Dispatchers.IO) {
+                val list = mutableListOf<TrashItem>()
+                database.streakDao().getDeletedStreaksSync().forEach {
+                    list.add(TrashItem("streak", "🔥 ${it.name}", intId = it.id))
+                }
+                database.taskDao().getDeletedTasksSync().forEach {
+                    list.add(TrashItem("task", "✅ ${it.name}", intId = it.id))
+                }
+                database.myListDao().getDeletedListsSync().forEach {
+                    list.add(TrashItem("list", "📋 ${it.name}", intId = it.id))
+                }
+                database.tagDao().getDeletedTagsSync().forEach {
+                    list.add(TrashItem("tag", "🏷️ ${it.name}", intId = it.id))
+                }
+                database.diaryDao().getDeletedEntriesSync().forEach {
+                    list.add(TrashItem("diary", "📖 ${it.dateIso}", strId = it.dateIso))
+                }
+                list
+            }
+            if (!isAdded) return@launch
+            if (items.isEmpty()) {
+                Toast.makeText(requireContext(), R.string.trash_empty, Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val labels = items.map { it.label }.toTypedArray()
+            val appCtx = requireContext().applicationContext
+            MaterialAlertDialogBuilder(requireContext())
+                .setTitle(R.string.trash_title)
+                .setItems(labels) { _, idx ->
+                    val chosen = items[idx]
+                    MaterialAlertDialogBuilder(requireContext())
+                        .setTitle(chosen.label)
+                        .setMessage(R.string.trash_item_prompt)
+                        .setPositiveButton(R.string.trash_restore) { _, _ ->
+                            viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
+                                val now = System.currentTimeMillis()
+                                when (chosen.type) {
+                                    "streak" -> chosen.intId?.let { database.streakDao().restoreDeleted(it, now) }
+                                    "task" -> chosen.intId?.let { database.taskDao().restoreDeleted(it, now) }
+                                    "list" -> chosen.intId?.let { database.myListDao().restoreDeleted(it, now) }
+                                    "tag" -> chosen.intId?.let { database.tagDao().restoreDeleted(it, now) }
+                                    "diary" -> chosen.strId?.let { database.diaryDao().restoreDeleted(it, now) }
+                                }
+                                runCatching { AlarmScheduler.rescheduleAllAlarms(appCtx, database) }
+                                DiaryWidgetProvider.triggerUpdate(appCtx)
+                                StreakWidgetProvider.triggerUpdate(appCtx)
+                                SyncManager.notifyLocalMutation()
+                                withContext(Dispatchers.Main) {
+                                    if (isAdded) Toast.makeText(requireContext(), R.string.trash_restored, Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                        .setNegativeButton(R.string.trash_purge_one) { _, _ ->
+                            viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
+                                when (chosen.type) {
+                                    "streak" -> chosen.intId?.let { database.streakDao().purgeById(it) }
+                                    "task" -> chosen.intId?.let { database.taskDao().purgeById(it) }
+                                    "list" -> chosen.intId?.let { database.myListDao().purgeById(it) }
+                                    "tag" -> chosen.intId?.let { database.tagDao().purgeById(it) }
+                                    "diary" -> chosen.strId?.let { database.diaryDao().purgeByDateIso(it) }
+                                }
+                                withContext(Dispatchers.Main) {
+                                    if (isAdded) Toast.makeText(requireContext(), R.string.trash_purged, Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                        .setNeutralButton(R.string.cancel, null)
+                        .show()
+                }
+                .setPositiveButton(R.string.trash_empty_all) { _, _ ->
+                    MaterialAlertDialogBuilder(requireContext())
+                        .setTitle(R.string.trash_empty_all)
+                        .setMessage(R.string.trash_empty_confirm)
+                        .setPositiveButton(R.string.delete) { _, _ ->
+                            viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
+                                items.forEach { item ->
+                                    when (item.type) {
+                                        "streak" -> item.intId?.let { database.streakDao().purgeById(it) }
+                                        "task" -> item.intId?.let { database.taskDao().purgeById(it) }
+                                        "list" -> item.intId?.let { database.myListDao().purgeById(it) }
+                                        "tag" -> item.intId?.let { database.tagDao().purgeById(it) }
+                                        "diary" -> item.strId?.let { database.diaryDao().purgeByDateIso(it) }
+                                    }
+                                }
+                                withContext(Dispatchers.Main) {
+                                    if (isAdded) Toast.makeText(requireContext(), R.string.trash_purged, Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                        .setNegativeButton(R.string.cancel, null)
+                        .show()
+                }
+                .setNegativeButton(R.string.ok, null)
+                .show()
         }
     }
 
@@ -777,7 +908,7 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
             val tvHex = pickerDialogView.findViewById<TextView>(R.id.tvHexPreview)
 
             colorPicker.onColorChangeListener = { hex ->
-                cardPreview.setCardBackgroundColor(Color.parseColor(hex))
+                cardPreview.setCardBackgroundColor(safeParseColor(hex, Color.GRAY))
                 tvHex.text = hex
             }
 
@@ -785,7 +916,7 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                 .setView(pickerDialogView)
                 .setPositiveButton("OK") { _, _ ->
                     selectedColor = colorPicker.currentColorHex
-                    colorCustom.setCardBackgroundColor(Color.parseColor(selectedColor))
+                    colorCustom.setCardBackgroundColor(safeParseColor(selectedColor, Color.GRAY))
                 }.show()
         }
 
@@ -798,38 +929,36 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                 editingTag = tag
                 et.setText(tag.name)
                 selectedColor = tag.color
-                colorCustom.setCardBackgroundColor(Color.parseColor(selectedColor))
+                colorCustom.setCardBackgroundColor(safeParseColor(selectedColor, Color.GRAY))
                 btn.text = "Atualizar"
             }
         )
         rv.adapter = tagAdapter
 
-        tagViewModel.allTags.observe(viewLifecycleOwner) { tags ->
+        val tagsObserver = Observer<List<Tag>> { tags ->
             tagAdapter.submitList(tags.filter { it.type == type })
+        }
+        tagViewModel.allTags.observe(viewLifecycleOwner, tagsObserver)
+        dialog.setOnDismissListener {
+            tagViewModel.allTags.removeObserver(tagsObserver)
         }
 
         btn.setOnClickListener {
             val name = et.text.toString().trim()
             if (name.isNotEmpty()) {
-                val updatedTag = editingTag?.copy(
-                    name = name,
-                    color = selectedColor,
-                    type = type
-                ) ?: Tag(
-                    name = name,
-                    color = selectedColor,
-                    type = type
-                )
-                tagViewModel.insert(updatedTag)
+                tagViewModel.saveTag(editingTag, name, selectedColor, type)
                 et.text.clear()
                 editingTag = null
                 btn.text = "Guardar"
 
                 selectedColor = "#448AFF"
-                colorCustom.setCardBackgroundColor(Color.parseColor("#E0E0E0"))
+                colorCustom.setCardBackgroundColor(safeParseColor("#E0E0E0", Color.LTGRAY))
             }
         }
     }
+
+    private fun safeParseColor(hex: String, fallback: Int): Int =
+        runCatching { Color.parseColor(hex) }.getOrDefault(fallback)
 
     override fun onDestroyView() {
         super.onDestroyView()

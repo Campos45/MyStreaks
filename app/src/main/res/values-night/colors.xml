@@ -13,4 +13,8 @@
     <color name="badge_weekly_text">#D6BCFA</color>
     <color name="badge_monthly">#1C4532</color>
     <color name="badge_monthly_text">#9AE6B4</color>
+
+    <color name="medal_unlocked_bg">#3A311B</color>
+    <color name="medal_locked_bg">#1E1E1E</color>
+    <color name="calendar_day_text">#F5F5F5</color>
 </resources>

@@ -56,6 +56,7 @@ object LoopbackOAuthHelper {
                 .build()
 
             withContext(Dispatchers.Main) {
+                OAuthRedirectActivity.returnActivityClass = (context as? android.app.Activity)?.javaClass
                 try {
                     val customTabsIntent = CustomTabsIntent.Builder()
                         .setShowTitle(true)

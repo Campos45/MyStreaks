@@ -246,7 +246,7 @@ object SyncPayloadMapper {
     }
 
     fun diaryToJson(entry: DiaryEntry): String {
-        val dateIso = DateHelper.toLocalDate(entry.dateMillis).toString()
+        val dateIso = entry.dateIso.ifBlank { DateHelper.toLocalDate(entry.dateMillis).toString() }
         val obj = JsonObject().apply {
             addProperty("sync_id", entry.syncId)
             addProperty("date_iso", dateIso)
@@ -264,7 +264,7 @@ object SyncPayloadMapper {
         deletedAt: Long?
     ): DiaryEntry {
         val obj = JsonParser.parseString(json).asJsonObject
-        val dateIso = obj.getStringOrNull("date_iso") ?: "1970-01-01"
+        val dateIso = obj.getStringOrNull("date_iso")?.takeIf { it.isNotBlank() } ?: "1970-01-01"
         val dateMillis = runCatching {
             DateHelper.startOfDayMillis(LocalDate.parse(dateIso))
         }.getOrElse { 0L }
@@ -276,7 +276,8 @@ object SyncPayloadMapper {
             syncId = syncId,
             deletedAt = deletedAt,
             baseRevision = revision,
-            isDirty = false
+            isDirty = false,
+            dateIso = dateIso
         )
     }
 
@@ -331,7 +332,14 @@ object SyncPayloadMapper {
         }
         val merged = byDay.values.sorted()
         val out = remoteObj.deepCopy()
+        val streakType = out.getStringOrNull("type") ?: localObj.getStringOrNull("type") ?: "D"
+        val recomputedHistory = Streak(
+            name = out.getStringOrNull("name") ?: "",
+            type = streakType,
+            completedDates = merged
+        ).computeHistoryFromCompletedDates()
         out.addProperty("completed_dates_json", gson.toJson(merged))
+        out.addProperty("history_json", gson.toJson(recomputedHistory))
         return nullSerializingGson.toJson(out)
     }
 

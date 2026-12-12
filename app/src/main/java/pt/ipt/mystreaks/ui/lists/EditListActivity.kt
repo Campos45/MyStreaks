@@ -16,6 +16,7 @@ import android.view.View
 import android.widget.ImageButton
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
@@ -23,7 +24,6 @@ import androidx.core.text.HtmlCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
@@ -61,7 +61,8 @@ class EditListActivity : AppCompatActivity() {
     private var isUnderlineActive = false
     private var currentTextSizeFactor = 1.0f
     private var currentTextColor: Int? = null
-    private lateinit var undoRedo: EditTextUndoRedo
+    private var undoRedo: EditTextUndoRedo? = null
+    private var isSavingOrClosing = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         AppPreferences.applyDarkMode(AppPreferences.isDarkMode(this))
@@ -71,14 +72,23 @@ class EditListActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         currentListId = intent.getIntExtra(EXTRA_LIST_ID, -1)
-        undoRedo = EditTextUndoRedo(binding.etListContent)
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                saveAndFinish()
+            }
+        })
 
         setupToolbars()
         setupFormatting()
         setupTagsDropdown()
         setupListeners()
         updateBgColor(currentBgColor)
-        loadListData()
+        if (currentListId == -1) {
+            undoRedo = EditTextUndoRedo(binding.etListContent)
+        } else {
+            loadListData()
+        }
     }
 
     private fun setupToolbars() {
@@ -116,8 +126,8 @@ class EditListActivity : AppCompatActivity() {
             binding.formatToolbar.visibility = if (isVisible) View.GONE else View.VISIBLE
         }
 
-        binding.btnUndo.setOnClickListener { undoRedo.undo() }
-        binding.btnRedo.setOnClickListener { undoRedo.redo() }
+        binding.btnUndo.setOnClickListener { undoRedo?.undo() }
+        binding.btnRedo.setOnClickListener { undoRedo?.redo() }
 
         binding.btnBold.setOnClickListener {
             isBoldActive = !isBoldActive
@@ -180,18 +190,32 @@ class EditListActivity : AppCompatActivity() {
         }
 
         binding.etListContent.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-            override fun afterTextChanged(s: Editable?) {
-                if (s == null) return
-                val cursor = binding.etListContent.selectionStart
-                if (cursor <= 0) return
+            private var insertedStart = -1
+            private var insertedCount = 0
 
-                if (isBoldActive) s.setSpan(StyleSpan(Typeface.BOLD), cursor - 1, cursor, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-                if (isItalicActive) s.setSpan(StyleSpan(Typeface.ITALIC), cursor - 1, cursor, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-                if (isUnderlineActive) s.setSpan(UnderlineSpan(), cursor - 1, cursor, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-                if (currentTextSizeFactor != 1.0f) s.setSpan(RelativeSizeSpan(currentTextSizeFactor), cursor - 1, cursor, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-                if (currentTextColor != null) s.setSpan(ForegroundColorSpan(currentTextColor!!), cursor - 1, cursor, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                // Only style single typed characters (skip backspace/delete, paste, undo/programmatic load)
+                if (count == 1 && before == 0) {
+                    insertedStart = start
+                    insertedCount = count
+                } else {
+                    insertedStart = -1
+                    insertedCount = 0
+                }
+            }
+            override fun afterTextChanged(s: Editable?) {
+                if (s == null || insertedCount != 1 || insertedStart < 0) return
+                val end = insertedStart + insertedCount
+                if (end > s.length) return
+
+                if (isBoldActive) s.setSpan(StyleSpan(Typeface.BOLD), insertedStart, end, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                if (isItalicActive) s.setSpan(StyleSpan(Typeface.ITALIC), insertedStart, end, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                if (isUnderlineActive) s.setSpan(UnderlineSpan(), insertedStart, end, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                if (currentTextSizeFactor != 1.0f) s.setSpan(RelativeSizeSpan(currentTextSizeFactor), insertedStart, end, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                if (currentTextColor != null) s.setSpan(ForegroundColorSpan(currentTextColor!!), insertedStart, end, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                insertedStart = -1
+                insertedCount = 0
             }
         })
     }
@@ -248,18 +272,26 @@ class EditListActivity : AppCompatActivity() {
         }
 
         binding.btnDeleteList.setOnClickListener {
+            if (isSavingOrClosing) return@setOnClickListener
             MaterialAlertDialogBuilder(this)
                 .setTitle(R.string.list_delete_confirm_title)
                 .setMessage(R.string.list_delete_confirm_msg)
                 .setPositiveButton(R.string.delete) { _, _ ->
-                    loadedList?.let { target ->
-                        CoroutineScope(Dispatchers.IO + NonCancellable).launch {
-                            repository.delete(target)
-                            logRepository.insertLog(AppLog(type = "LISTA", message = "Eliminou a nota '${target.name}'"))
+                    if (isSavingOrClosing) return@setPositiveButton
+                    isSavingOrClosing = true
+                    val target = loadedList
+                    lifecycleScope.launch {
+                        if (target != null) {
+                            withContext(Dispatchers.IO + NonCancellable) {
+                                repository.delete(target)
+                                logRepository.insertLog(AppLog(type = "LISTA", message = "Eliminou a nota '${target.name}'"))
+                            }
+                        }
+                        if (!isFinishing && !isDestroyed) {
+                            Toast.makeText(this@EditListActivity, R.string.list_deleted, Toast.LENGTH_SHORT).show()
+                            finish()
                         }
                     }
-                    Toast.makeText(this, R.string.list_deleted, Toast.LENGTH_SHORT).show()
-                    finish()
                 }
                 .setNegativeButton(R.string.cancel, null)
                 .show()
@@ -312,14 +344,16 @@ class EditListActivity : AppCompatActivity() {
                     val tvHex = pickerDialogView.findViewById<TextView>(R.id.tvHexPreview)
 
                     colorPicker.onColorChangeListener = { hex ->
-                        cardPreview.setCardBackgroundColor(Color.parseColor(hex))
+                        val parsed = runCatching { Color.parseColor(hex) }.getOrNull()
+                        if (parsed != null) cardPreview.setCardBackgroundColor(parsed)
                         tvHex.text = hex
                     }
 
                     MaterialAlertDialogBuilder(this)
                         .setView(pickerDialogView)
                         .setPositiveButton("OK") { _, _ ->
-                            val colorInt = Color.parseColor(colorPicker.currentColorHex)
+                            val colorInt = runCatching { Color.parseColor(colorPicker.currentColorHex) }.getOrNull()
+                                ?: return@setPositiveButton
                             currentTextColor = colorInt
                             applyStyleToSelection(ForegroundColorSpan(colorInt))
                         }.show()
@@ -354,7 +388,8 @@ class EditListActivity : AppCompatActivity() {
                     val tvHex = pickerDialogView.findViewById<TextView>(R.id.tvHexPreview)
 
                     colorPicker.onColorChangeListener = { hex ->
-                        cardPreview.setCardBackgroundColor(Color.parseColor(hex))
+                        val parsed = runCatching { Color.parseColor(hex) }.getOrNull()
+                        if (parsed != null) cardPreview.setCardBackgroundColor(parsed)
                         tvHex.text = hex
                     }
 
@@ -375,10 +410,11 @@ class EditListActivity : AppCompatActivity() {
             binding.btnDeleteList.visibility = View.VISIBLE
 
             lifecycleScope.launch(Dispatchers.IO) {
-                val list = database.myListDao().getAllListsSync().find { it.id == currentListId }
+                val list = database.myListDao().getListById(currentListId)
                 loadedList = list
-                if (list != null) {
-                    withContext(Dispatchers.Main) {
+                withContext(Dispatchers.Main) {
+                    if (isFinishing || isDestroyed) return@withContext
+                    if (list != null) {
                         binding.etListName.setText(list.name)
                         binding.etTag.setText(list.tag ?: "", false)
                         try {
@@ -393,22 +429,31 @@ class EditListActivity : AppCompatActivity() {
                         updateArchiveUI()
                         updateBgColor(currentBgColor)
                     }
+                    undoRedo = EditTextUndoRedo(binding.etListContent)
                 }
             }
         }
     }
 
     private fun saveAndFinish() {
+        if (isSavingOrClosing) return
         val name = binding.etListName.text.toString().trim()
         val tagText = binding.etTag.text.toString().trim()
         val finalTag = tagText.ifEmpty { null }
         val contentEditable = binding.etListContent.text ?: SpannableString("")
         val htmlContent = HtmlCompat.toHtml(contentEditable, HtmlCompat.TO_HTML_PARAGRAPH_LINES_CONSECUTIVE)
 
-        if (name.isNotBlank() || contentEditable.isNotBlank()) {
-            val finalName = name.ifBlank { "Sem título" }
+        if (name.isBlank() && contentEditable.isBlank()) {
+            finish()
+            return
+        }
 
-            CoroutineScope(Dispatchers.IO + NonCancellable).launch {
+        isSavingOrClosing = true
+        val finalName = name.ifBlank { "Sem título" }
+        val targetLoaded = loadedList
+
+        lifecycleScope.launch {
+            withContext(Dispatchers.IO + NonCancellable) {
                 if (finalTag != null) {
                     val tags = database.tagDao().getAllTagsSyncList().filter { it.type == "L" }
                     val exists = tags.any { it.name.trim().equals(finalTag, true) }
@@ -417,9 +462,9 @@ class EditListActivity : AppCompatActivity() {
                     }
                 }
 
-                if (loadedList != null) {
+                if (targetLoaded != null) {
                     repository.update(
-                        loadedList!!.copy(
+                        targetLoaded.copy(
                             name = finalName,
                             content = htmlContent,
                             tag = finalTag,
@@ -443,13 +488,11 @@ class EditListActivity : AppCompatActivity() {
                     logRepository.insertLog(AppLog(type = "LISTA_NOVA", message = "Criou a nota '$finalName'"))
                 }
             }
-            Toast.makeText(this, R.string.list_saved, Toast.LENGTH_SHORT).show()
+            if (!isFinishing && !isDestroyed) {
+                Toast.makeText(this@EditListActivity, R.string.list_saved, Toast.LENGTH_SHORT).show()
+                finish()
+            }
         }
-        finish()
-    }
-
-    override fun onBackPressed() {
-        saveAndFinish()
     }
 
     companion object {

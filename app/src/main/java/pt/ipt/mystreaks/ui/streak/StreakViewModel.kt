@@ -29,6 +29,10 @@ class StreakViewModel(private val repository: StreakRepository) : ViewModel() {
     fun delete(streak: Streak) = viewModelScope.launch {
         repository.delete(streak)
     }
+
+    fun restore(streak: Streak) = viewModelScope.launch {
+        repository.restore(streak)
+    }
 }
 
 class StreakViewModelFactory(private val repository: StreakRepository) : ViewModelProvider.Factory {

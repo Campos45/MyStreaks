@@ -123,7 +123,8 @@ object BackupJsonParser {
             val name = t?.name?.trim().orEmpty()
             if (name.isEmpty()) return@mapNotNull null
             val type = t?.type?.trim().orEmpty()
-            val sid = t?.syncId?.trim().orEmpty()
+            val sid = t?.syncId?.trim()?.takeIf { it.isNotEmpty() }
+                ?: CryptoManager.deterministicSyncId("tag", "${type.ifEmpty { "S" }}:$name")
             Tag(
                 id = 0,
                 name = name,

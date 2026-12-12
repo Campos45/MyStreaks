@@ -13,6 +13,7 @@ import retrofit2.http.POST
 import retrofit2.http.PUT
 import retrofit2.http.Path
 import retrofit2.http.Query
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 data class GoogleAuthRequest(
@@ -201,6 +202,11 @@ interface SyncApiService {
         @Path("id") id: String
     ): Response<Map<String, Any>>
 
+    @DELETE("auth/account")
+    suspend fun deleteAccount(
+        @Header("Authorization") bearer: String
+    ): Response<Map<String, Any>>
+
     @GET("auth/key-bundle")
     suspend fun getKeyBundle(@Header("Authorization") bearer: String): Response<VaultConfig>
 
@@ -224,7 +230,7 @@ interface SyncApiService {
     suspend fun pull(
         @Header("Authorization") bearer: String,
         @Query("since_revision") sinceRevision: Long,
-        @Query("limit") limit: Int = 200
+        @Query("limit") limit: Int = 500
     ): Response<PullResponse>
 
     @GET("backup/status")
@@ -240,20 +246,30 @@ interface SyncApiService {
     ): Response<BackupDownloadResponse>
 
     companion object {
-        fun create(baseUrl: String): SyncApiService {
-            val normalized = baseUrl.trim().trimEnd('/') + "/"
-            val client = OkHttpClient.Builder()
+        val sharedClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(30, TimeUnit.SECONDS)
                 .writeTimeout(30, TimeUnit.SECONDS)
                 .build()
+        }
 
-            return Retrofit.Builder()
-                .baseUrl(normalized)
-                .client(client)
-                .addConverterFactory(GsonConverterFactory.create())
-                .build()
-                .create(SyncApiService::class.java)
+        private val gsonConverterFactory: GsonConverterFactory by lazy {
+            GsonConverterFactory.create()
+        }
+
+        private val serviceCache = ConcurrentHashMap<String, SyncApiService>()
+
+        fun create(baseUrl: String): SyncApiService {
+            val normalized = baseUrl.trim().trimEnd('/') + "/"
+            return serviceCache.computeIfAbsent(normalized) { url ->
+                Retrofit.Builder()
+                    .baseUrl(url)
+                    .client(sharedClient)
+                    .addConverterFactory(gsonConverterFactory)
+                    .build()
+                    .create(SyncApiService::class.java)
+            }
         }
     }
 }

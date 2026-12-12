@@ -9,19 +9,21 @@ import pt.ipt.mystreaks.utils.DateHelper
 
 class DiaryRepository(private val diaryDao: DiaryDao) {
     val allEntries: Flow<List<DiaryEntry>> = diaryDao.getAllEntriesFlow()
+    val entryDateIsosWithContent: Flow<List<String>> = diaryDao.getEntryDateIsosWithContentFlow()
 
-    fun getEntryByDateFlow(dayMillis: Long): Flow<DiaryEntry?> = diaryDao.getEntryByDateFlow(dayMillis)
+    fun getEntryByDateIsoFlow(dateIso: String): Flow<DiaryEntry?> = diaryDao.getEntryByDateIsoFlow(dateIso)
 
-    suspend fun getEntryByDate(dayMillis: Long): DiaryEntry? = diaryDao.getEntryByDate(dayMillis)
+    suspend fun getEntryByDateIso(dateIso: String): DiaryEntry? = diaryDao.getEntryByDateIso(dateIso)
 
     suspend fun upsert(entry: DiaryEntry) {
         val now = System.currentTimeMillis()
-        val existing = diaryDao.getEntryByDateIncludingDeleted(entry.dateMillis)
-        val dateIso = DateHelper.toLocalDate(entry.dateMillis).toString()
+        val dateIso = entry.dateIso.ifBlank { DateHelper.toLocalDate(entry.dateMillis).toString() }
+        val existing = diaryDao.getEntryByDateIsoIncludingDeleted(dateIso)
         val syncId = entry.syncId.ifBlank {
             existing?.syncId?.ifBlank { null } ?: CryptoManager.deterministicSyncId("diary", dateIso)
         }
         val prepared = entry.copy(
+            dateIso = dateIso,
             syncId = syncId,
             updatedAt = now,
             deletedAt = null,
@@ -33,7 +35,13 @@ class DiaryRepository(private val diaryDao: DiaryDao) {
     }
 
     suspend fun delete(entry: DiaryEntry) {
-        diaryDao.softDelete(entry.dateMillis, System.currentTimeMillis())
+        val dateIso = entry.dateIso.ifBlank { DateHelper.toLocalDate(entry.dateMillis).toString() }
+        diaryDao.softDeleteByDateIso(dateIso, System.currentTimeMillis())
+        SyncManager.notifyLocalMutation()
+    }
+
+    suspend fun restore(dateIso: String) {
+        diaryDao.restoreDeleted(dateIso, System.currentTimeMillis())
         SyncManager.notifyLocalMutation()
     }
 }

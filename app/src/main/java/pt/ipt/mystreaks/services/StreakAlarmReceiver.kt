@@ -1,7 +1,5 @@
 package pt.ipt.mystreaks.services
 
-import android.R
-import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -13,25 +11,30 @@ import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import pt.ipt.mystreaks.R
 import pt.ipt.mystreaks.data.AppDatabase
 import pt.ipt.mystreaks.data.model.Streak
 import pt.ipt.mystreaks.ui.main.MainActivity
-import java.time.LocalDate
-import java.time.ZoneId
-import java.util.Calendar
+import pt.ipt.mystreaks.utils.AlarmScheduler
 
 class StreakAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        val appContext = context.applicationContext
         // 1. SUPORTE PARA REBOOT
         if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == "android.intent.action.QUICKBOOT_POWERON") {
             val pendingResult = goAsync()
-            val database = AppDatabase.getDatabase(context)
+            val database = AppDatabase.getDatabase(appContext)
             CoroutineScope(Dispatchers.IO).launch {
                 try {
-                    val streaks = database.streakDao().getAllStreaksSync()
-                    for (streak in streaks) {
-                        if (!streak.isArchived && streak.remindHour != null && streak.remindMinute != null) {
-                            scheduleNextDay(context, streak)
+                    withTimeoutOrNull(8_000L) {
+                        val streaks = database.streakDao().getAllStreaksSync()
+                        for (streak in streaks) {
+                            val h = streak.remindHour
+                            val m = streak.remindMinute
+                            if (!streak.isArchived && h != null && m != null) {
+                                AlarmScheduler.scheduleStreakAlarm(appContext, streak.id, h, m)
+                            }
                         }
                     }
                 } catch (e: Exception) {
@@ -44,63 +47,40 @@ class StreakAlarmReceiver : BroadcastReceiver() {
         }
 
         // 2. DISPARO NORMAL DE LEMBRETE
-        val streakId = intent.getIntExtra("STREAK_ID", -1)
+        val streakId = intent.getIntExtra(AlarmScheduler.EXTRA_STREAK_ID, -1)
         if (streakId == -1) return
-        val pendingResult = goAsync() // Segura o processo para não morrer
+        val pendingResult = goAsync()
 
-        val database = AppDatabase.getDatabase(context)
+        val database = AppDatabase.getDatabase(appContext)
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val streak = database.streakDao().getStreakById(streakId)
-
-                if (streak != null && !streak.isArchived) {
-                    val isCompletedToday = streak.isCompletedToday()
-
-                    if (!isCompletedToday) {
-                        sendNotification(context, streak)
+                withTimeoutOrNull(8_000L) {
+                    val streak = database.streakDao().getStreakById(streakId)
+                    if (streak != null && !streak.isArchived) {
+                        val today = java.time.LocalDate.now()
+                        val matchesNotifyDay = if (streak.notifyDays.isEmpty()) {
+                            true
+                        } else {
+                            when (streak.type) {
+                                "M" -> today.dayOfMonth in streak.notifyDays
+                                else -> today.dayOfWeek.value in streak.notifyDays
+                            }
+                        }
+                        if (matchesNotifyDay && !streak.isCompletedToday()) {
+                            sendNotification(appContext, streak)
+                        }
+                        val h = streak.remindHour
+                        val m = streak.remindMinute
+                        if (h != null && m != null) {
+                            AlarmScheduler.scheduleStreakAlarm(appContext, streak.id, h, m)
+                        }
                     }
-
-                    // OBRIGATÓRIO: Marca o alarme exato para o dia de amanhã!
-                    scheduleNextDay(context, streak)
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
             } finally {
                 pendingResult.finish()
             }
-        }
-    }
-
-    private fun scheduleNextDay(context: Context, streak: Streak) {
-        if (streak.remindHour == null || streak.remindMinute == null) return
-
-        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val nextIntent = Intent(context, StreakAlarmReceiver::class.java).apply {
-            putExtra("STREAK_ID", streak.id)
-        }
-        val pendingIntent = PendingIntent.getBroadcast(
-            context, streak.id, nextIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        // Calcula a mesma hora de forma inteligente (se já passou da hora hoje, agenda para amanhã)
-        val cal = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, streak.remindHour!!)
-            set(Calendar.MINUTE, streak.remindMinute!!)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-            if (before(Calendar.getInstance())) {
-                add(Calendar.DATE, 1)
-            }
-        }
-
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pendingIntent)
-            } else {
-                alarmManager.setExact(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pendingIntent)
-            }
-        } catch (e: SecurityException) {
-            alarmManager.set(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pendingIntent)
         }
     }
 
@@ -113,24 +93,27 @@ class StreakAlarmReceiver : BroadcastReceiver() {
             notificationManager.createNotificationChannel(channel)
         }
 
+        val notifReqAndId = AlarmScheduler.streakNotificationId(streak.id)
         val mainIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(MainActivity.EXTRA_OPEN_TAB, MainActivity.TAB_STREAKS)
         }
         val pendingIntent = PendingIntent.getActivity(
-            context, streak.id, mainIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            context,
+            notifReqAndId,
+            mainIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         val notification = NotificationCompat.Builder(context, channelId)
             .setContentTitle("🔥 ${streak.name}")
             .setContentText("Ainda não concluíste a tua atividade! Não quebres a streak!")
-            .setSmallIcon(R.drawable.ic_dialog_info)
+            .setSmallIcon(R.mipmap.ic_launcher)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
             .build()
 
-        val uniqueId = streak.id * 100 + (System.currentTimeMillis() % 100).toInt()
-        notificationManager.notify(uniqueId, notification)
+        notificationManager.notify(notifReqAndId, notification)
     }
 }

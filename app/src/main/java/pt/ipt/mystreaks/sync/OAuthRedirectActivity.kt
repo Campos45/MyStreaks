@@ -7,16 +7,31 @@ import pt.ipt.mystreaks.ui.main.MainActivity
 
 /**
  * Captures `mystreaks://oauth-complete` from the Chrome Custom Tab after OAuth callback,
- * clearing the Custom Tab off the task stack and returning directly to SettingsFragment.
+ * returning cleanly to the caller Activity (e.g. WelcomeAuthActivity or MainActivity)
+ * without destroying the onboarding stack.
  */
 class OAuthRedirectActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val intent = Intent(this, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            putExtra(MainActivity.EXTRA_OPEN_TAB, MainActivity.TAB_SETTINGS)
+        val targetClass = returnActivityClass
+        returnActivityClass = null
+
+        val intent = if (targetClass != null && targetClass != MainActivity::class.java) {
+            Intent(this, targetClass).apply {
+                addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+        } else {
+            Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                putExtra(MainActivity.EXTRA_OPEN_TAB, MainActivity.TAB_SETTINGS)
+            }
         }
         startActivity(intent)
         finish()
+    }
+
+    companion object {
+        @Volatile
+        var returnActivityClass: Class<out Activity>? = null
     }
 }

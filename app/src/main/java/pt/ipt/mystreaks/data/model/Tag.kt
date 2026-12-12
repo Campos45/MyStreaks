@@ -7,7 +7,11 @@ import java.util.UUID
 
 @Entity(
     tableName = "tags",
-    indices = [Index(value = ["syncId"], unique = true)]
+    indices = [
+        Index(value = ["syncId"], unique = true),
+        Index(value = ["deletedAt"]),
+        Index(value = ["isDirty"])
+    ]
 )
 data class Tag(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,

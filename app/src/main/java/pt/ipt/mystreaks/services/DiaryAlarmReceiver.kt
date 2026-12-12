@@ -12,9 +12,11 @@ import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import pt.ipt.mystreaks.R
 import pt.ipt.mystreaks.data.AppDatabase
 import pt.ipt.mystreaks.ui.main.MainActivity
+import pt.ipt.mystreaks.utils.AlarmScheduler
 import pt.ipt.mystreaks.utils.AppPreferences
 import pt.ipt.mystreaks.utils.DateHelper
 import java.time.LocalDate
@@ -23,40 +25,45 @@ import java.util.Calendar
 class DiaryAlarmReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
+        val appContext = context.applicationContext
         if (intent.action == Intent.ACTION_BOOT_COMPLETED ||
             intent.action == "android.intent.action.QUICKBOOT_POWERON"
         ) {
-            scheduleDailyReminder(context)
+            scheduleDailyReminder(appContext)
             return
         }
 
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val db = AppDatabase.getDatabase(context)
-                val today = LocalDate.now()
-                val startMillis = DateHelper.startOfDayMillis(today)
-                val endMillis = DateHelper.endOfDayMillis(today)
+                withTimeoutOrNull(8_000L) {
+                    val db = AppDatabase.getDatabase(appContext)
+                    val today = LocalDate.now()
+                    val startMillis = DateHelper.startOfDayMillis(today)
+                    val endMillis = DateHelper.endOfDayMillis(today)
 
-                val todayTasks = db.taskDao().getPendingTasksByDateRangeSync(startMillis, endMillis)
-                val todayEntry = db.diaryDao().getEntryByDate(startMillis)
-                val hasNote = todayEntry != null && todayEntry.content.isNotBlank()
+                    val todayTasks = db.taskDao().getPendingTasksByDateRangeSync(startMillis, endMillis)
+                    val todayEntry = db.diaryDao().getEntryByDateIso(today.toString())
+                    val hasNote = todayEntry != null && (todayEntry.content.isNotBlank() || !todayEntry.mood.isNullOrBlank())
 
-                if (todayTasks.isNotEmpty() || hasNote) {
-                    val bodyParts = mutableListOf<String>()
-                    if (todayTasks.isNotEmpty()) {
-                        bodyParts.add(context.getString(R.string.diary_notification_tasks, todayTasks.size))
-                        val previewNames = todayTasks.take(3).joinToString(", ") { it.name }
-                        bodyParts.add(previewNames)
+                    if (todayTasks.isNotEmpty() || hasNote) {
+                        val bodyParts = mutableListOf<String>()
+                        if (todayTasks.isNotEmpty()) {
+                            bodyParts.add(appContext.getString(R.string.diary_notification_tasks, todayTasks.size))
+                            val previewNames = todayTasks.take(3).joinToString(", ") { it.name }
+                            bodyParts.add(previewNames)
+                        }
+                        if (hasNote) {
+                            bodyParts.add(appContext.getString(R.string.diary_notification_note))
+                        }
+                        showNotification(appContext, bodyParts.joinToString("\n"))
                     }
-                    if (hasNote) {
-                        bodyParts.add(context.getString(R.string.diary_notification_note))
-                    }
-                    showNotification(context, bodyParts.joinToString("\n"))
                 }
+            } catch (e: Exception) {
+                e.printStackTrace()
             } finally {
                 // Schedule next day's reminder
-                scheduleDailyReminder(context)
+                runCatching { scheduleDailyReminder(appContext) }
                 pendingResult.finish()
             }
         }
@@ -87,7 +94,7 @@ class DiaryAlarmReceiver : BroadcastReceiver() {
         )
 
         val notification = NotificationCompat.Builder(context, channelId)
-            .setSmallIcon(R.drawable.ic_diary)
+            .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(context.getString(R.string.diary_notification_title))
             .setContentText(body.lines().firstOrNull() ?: body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
@@ -126,15 +133,7 @@ class DiaryAlarmReceiver : BroadcastReceiver() {
                 }
             }
 
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pendingIntent)
-                } else {
-                    alarmManager.setExact(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pendingIntent)
-                }
-            } catch (e: SecurityException) {
-                alarmManager.set(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pendingIntent)
-            }
+            AlarmScheduler.scheduleExact(alarmManager, cal.timeInMillis, pendingIntent)
         }
     }
 }

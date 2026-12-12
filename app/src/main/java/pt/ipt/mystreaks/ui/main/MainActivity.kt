@@ -23,6 +23,7 @@ import pt.ipt.mystreaks.services.DiaryAlarmReceiver
 import pt.ipt.mystreaks.services.StreakWorker
 import pt.ipt.mystreaks.sync.RealtimeSyncClient
 import pt.ipt.mystreaks.sync.SyncManager
+import pt.ipt.mystreaks.sync.SyncSafetyBrakeException
 import pt.ipt.mystreaks.ui.auth.WelcomeAuthActivity
 import pt.ipt.mystreaks.ui.diary.DiaryFragment
 import pt.ipt.mystreaks.ui.lists.ListsFragment
@@ -41,6 +42,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var syncManager: SyncManager
     private lateinit var realtimeSyncClient: RealtimeSyncClient
     private var initialPreviewOpen = false
+    private var startupPreviewPending = false
 
     private val welcomeAuthLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -88,7 +90,13 @@ class MainActivity : AppCompatActivity() {
 
         // Agendar sincronização E2EE periódica (se autenticado e desbloqueado)
         syncManager = SyncManager(this)
-        realtimeSyncClient = RealtimeSyncClient(syncManager)
+        realtimeSyncClient = RealtimeSyncClient(syncManager) {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed && !initialPreviewOpen) {
+                    openSyncPreviewPrompt()
+                }
+            }
+        }
         SyncManager.registerAppContext(this)
 
         val wantsPreviewFromNotif = intent?.getBooleanExtra(EXTRA_SHOW_SYNC_PREVIEW, false) == true
@@ -183,6 +191,7 @@ class MainActivity : AppCompatActivity() {
                     }, 300)
                 }
                 ACTION_NEW_LIST -> {
+                    binding.viewPager.setCurrentItem(TAB_LISTS, false)
                     startActivity(Intent(this, pt.ipt.mystreaks.ui.lists.EditListActivity::class.java))
                 }
             }
@@ -193,11 +202,22 @@ class MainActivity : AppCompatActivity() {
         super.onStart()
         realtimeSyncClient.start(lifecycleScope)
         if (!initialPreviewOpen &&
+            !startupPreviewPending &&
+            !syncManager.store.isAutoSyncPaused() &&
             syncManager.store.isAuthenticated() &&
             syncManager.store.isVaultUnlocked()
         ) {
             lifecycleScope.launch(Dispatchers.IO) {
-                runCatching { syncManager.syncNow(isBackground = true) }
+                try {
+                    syncManager.syncNow(isBackground = true)
+                } catch (_: SyncSafetyBrakeException) {
+                    withContext(Dispatchers.Main) {
+                        if (!isFinishing && !isDestroyed && !initialPreviewOpen) {
+                            openSyncPreviewPrompt()
+                        }
+                    }
+                } catch (_: Exception) {
+                }
             }
         }
     }
@@ -232,12 +252,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun checkStartupSyncPreview() {
+        startupPreviewPending = true
         lifecycleScope.launch {
-            val preview = runCatching {
-                withContext(Dispatchers.IO) { syncManager.previewSync() }
-            }.getOrNull() ?: return@launch
-            if (!isFinishing && !isDestroyed && preview.hasPendingChanges()) {
-                openSyncPreviewPrompt()
+            try {
+                val preview = runCatching {
+                    withContext(Dispatchers.IO) { syncManager.previewSync() }
+                }.getOrNull() ?: return@launch
+                if (!isFinishing && !isDestroyed && (preview.hasPendingChanges() || syncManager.store.isAutoSyncPaused())) {
+                    openSyncPreviewPrompt()
+                }
+            } finally {
+                startupPreviewPending = false
             }
         }
     }

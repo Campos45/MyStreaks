@@ -13,6 +13,9 @@ interface TagDao {
     @Query("SELECT * FROM tags WHERE deletedAt IS NULL")
     fun getAllTagsSyncList(): List<Tag>
 
+    @Query("SELECT * FROM tags")
+    suspend fun getAllTagsIncludingDeletedSync(): List<Tag>
+
     @Query("SELECT * FROM tags WHERE deletedAt IS NULL ORDER BY name ASC")
     fun getAllTags(): Flow<List<Tag>>
 
@@ -27,6 +30,18 @@ interface TagDao {
 
     @Query("UPDATE tags SET deletedAt = :now, updatedAt = :now, isDirty = 1 WHERE id = :id")
     suspend fun softDelete(id: Int, now: Long)
+
+    @Query("UPDATE tags SET deletedAt = NULL, updatedAt = :now, isDirty = 1 WHERE id = :id")
+    suspend fun restoreDeleted(id: Int, now: Long)
+
+    @Query("SELECT * FROM tags WHERE deletedAt IS NOT NULL ORDER BY deletedAt DESC")
+    suspend fun getDeletedTagsSync(): List<Tag>
+
+    @Query("DELETE FROM tags WHERE id = :id")
+    suspend fun purgeById(id: Int)
+
+    @Query("SELECT * FROM tags WHERE LOWER(TRIM(name)) = LOWER(TRIM(:name)) AND type = :type AND deletedAt IS NULL LIMIT 1")
+    suspend fun findByNameAndTypeIgnoreCase(name: String, type: String): Tag?
 
     // Sync queries
     @Query("SELECT * FROM tags WHERE isDirty = 1")

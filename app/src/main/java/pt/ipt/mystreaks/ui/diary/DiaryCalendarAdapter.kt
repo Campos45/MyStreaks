@@ -21,10 +21,12 @@ class DiaryCalendarAdapter(
 
     private var cells: List<DiaryDayCell> = emptyList()
     private var selectedDate: LocalDate = LocalDate.now()
+    private var cachedToday: LocalDate = LocalDate.now()
     private var datesWithNotes: Set<LocalDate> = emptySet()
     private var datesWithTasks: Set<LocalDate> = emptySet()
 
     fun setMonth(month: YearMonth) {
+        cachedToday = LocalDate.now()
         val firstOfMonth = month.atDay(1)
         // Monday = 1 .. Sunday = 7 -> offset 0..6
         val leadingBlanks = firstOfMonth.dayOfWeek.value - 1
@@ -40,11 +42,18 @@ class DiaryCalendarAdapter(
     }
 
     fun setSelectedDate(date: LocalDate) {
+        val oldDate = selectedDate
+        if (oldDate == date) return
         selectedDate = date
-        notifyDataSetChanged()
+        val oldIdx = cells.indexOfFirst { it.date == oldDate }
+        val newIdx = cells.indexOfFirst { it.date == date }
+        if (oldIdx >= 0) notifyItemChanged(oldIdx)
+        if (newIdx >= 0) notifyItemChanged(newIdx)
     }
 
     fun setIndicators(notesDates: Set<LocalDate>, tasksDates: Set<LocalDate>) {
+        cachedToday = LocalDate.now()
+        if (datesWithNotes == notesDates && datesWithTasks == tasksDates) return
         datesWithNotes = notesDates
         datesWithTasks = tasksDates
         notifyDataSetChanged()
@@ -81,9 +90,8 @@ class DiaryCalendarAdapter(
             itemView.isClickable = true
             tvDayNumber.text = date.dayOfMonth.toString()
 
-            val today = LocalDate.now()
             val isSelected = date == selectedDate
-            val isToday = date == today
+            val isToday = date == cachedToday
 
             when {
                 isSelected -> {

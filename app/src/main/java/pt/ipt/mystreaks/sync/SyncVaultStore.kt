@@ -64,6 +64,12 @@ class SyncVaultStore(context: Context) {
         prefs.edit().putBoolean(KEY_OFFLINE_MODE, chosen).apply()
     }
 
+    fun isAutoSyncPaused(): Boolean = prefs.getBoolean(KEY_AUTO_SYNC_PAUSED, false)
+
+    fun setAutoSyncPaused(paused: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_SYNC_PAUSED, paused).apply()
+    }
+
     fun getAccessToken(): String? {
         val enc = prefs.getString(KEY_ACCESS_TOKEN_ENC, null) ?: return null
         return decryptWithKeystore(enc)?.let { String(it, StandardCharsets.UTF_8) }
@@ -113,6 +119,7 @@ class SyncVaultStore(context: Context) {
             .remove(KEY_DEK_ENC)
             .remove(KEY_VAULT_CONFIG)
             .remove(KEY_LAST_REVISION)
+            .remove(KEY_AUTO_SYNC_PAUSED)
             .apply()
     }
 
@@ -173,5 +180,6 @@ class SyncVaultStore(context: Context) {
         private const val KEY_LAST_REVISION = "last_revision"
         private const val KEY_VAULT_CONFIG = "vault_config"
         private const val KEY_DEK_ENC = "dek_enc"
+        private const val KEY_AUTO_SYNC_PAUSED = "auto_sync_paused"
     }
 }

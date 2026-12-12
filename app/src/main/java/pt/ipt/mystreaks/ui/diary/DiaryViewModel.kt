@@ -7,6 +7,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.asLiveData
 import androidx.lifecycle.switchMap
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import pt.ipt.mystreaks.data.model.DiaryEntry
@@ -25,8 +27,7 @@ class DiaryViewModel(
     val selectedDate: LiveData<LocalDate> = _selectedDate
 
     val currentDayEntry: LiveData<DiaryEntry?> = _selectedDate.switchMap { date ->
-        val startMillis = DateHelper.startOfDayMillis(date)
-        diaryRepository.getEntryByDateFlow(startMillis).asLiveData()
+        diaryRepository.getEntryByDateIsoFlow(date.toString()).asLiveData()
     }
 
     val currentDayTasks: LiveData<List<Task>> = _selectedDate.switchMap { date ->
@@ -35,19 +36,19 @@ class DiaryViewModel(
         taskRepository.getTasksByDateRange(startMillis, endMillis).asLiveData()
     }
 
-    val datesWithNotes: LiveData<Set<LocalDate>> = diaryRepository.allEntries
-        .map { entries ->
-            entries.filter { it.content.isNotBlank() }
-                .map { DateHelper.toLocalDate(it.dateMillis) }
-                .toSet()
-        }.asLiveData()
+    val datesWithNotes: LiveData<Set<LocalDate>> = diaryRepository.entryDateIsosWithContent
+        .map { dates ->
+            dates.mapNotNull { runCatching { LocalDate.parse(it) }.getOrNull() }.toSet()
+        }
+        .flowOn(Dispatchers.Default)
+        .asLiveData()
 
-    val datesWithTasks: LiveData<Set<LocalDate>> = taskRepository.allTasksWithDueDate
-        .map { tasks ->
-            tasks.mapNotNull { it.dueDate }
-                .map { DateHelper.toLocalDate(it) }
-                .toSet()
-        }.asLiveData()
+    val datesWithTasks: LiveData<Set<LocalDate>> = taskRepository.taskDueDates
+        .map { dueDates ->
+            dueDates.map { DateHelper.toLocalDate(it) }.toSet()
+        }
+        .flowOn(Dispatchers.Default)
+        .asLiveData()
 
     fun selectDate(date: LocalDate) {
         if (_selectedDate.value != date) {
@@ -56,10 +57,11 @@ class DiaryViewModel(
     }
 
     fun saveNote(date: LocalDate, content: String, mood: String? = null) = viewModelScope.launch {
+        val dateIso = date.toString()
         val dayMillis = DateHelper.startOfDayMillis(date)
         val trimmed = content.trim()
         if (trimmed.isEmpty() && mood.isNullOrBlank()) {
-            val existing = diaryRepository.getEntryByDate(dayMillis)
+            val existing = diaryRepository.getEntryByDateIso(dateIso)
             if (existing != null) {
                 diaryRepository.delete(existing)
             }
@@ -69,7 +71,8 @@ class DiaryViewModel(
                     dateMillis = dayMillis,
                     content = trimmed,
                     updatedAt = System.currentTimeMillis(),
-                    mood = mood
+                    mood = mood,
+                    dateIso = dateIso
                 )
             )
         }

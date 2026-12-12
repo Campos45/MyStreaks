@@ -19,9 +19,10 @@ import java.util.concurrent.TimeUnit
  * a higher revision to CasaOS, while letting WorkManager handle background/offline sync.
  */
 class RealtimeSyncClient(
-    private val syncManager: SyncManager
+    private val syncManager: SyncManager,
+    private val onSafetyBrake: ((SyncSafetyBrakeException) -> Unit)? = null
 ) {
-    private val client = OkHttpClient.Builder()
+    private val client: OkHttpClient = SyncApiService.sharedClient.newBuilder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
         .build()
@@ -32,11 +33,23 @@ class RealtimeSyncClient(
         if (listenerJob?.isActive == true) return
         listenerJob = scope.launch(Dispatchers.IO) {
             var backoffMs = 2_000L
+            var consecutiveAuthFailures = 0
             while (isActive) {
-                val creds = runCatching { syncManager.ensureFreshAccessToken(false) }.getOrNull()
-                if (creds == null || !syncManager.store.isVaultUnlocked()) {
+                if (!syncManager.store.isAuthenticated() || !syncManager.store.isVaultUnlocked()) {
                     delay(4_000L)
                     backoffMs = 2_000L
+                    consecutiveAuthFailures = 0
+                    continue
+                }
+                val creds = runCatching { syncManager.ensureFreshAccessToken(false) }.getOrNull()
+                if (creds == null) {
+                    consecutiveAuthFailures++
+                    if (consecutiveAuthFailures >= 3) {
+                        // Refresh token revoked/expired: stop spamming the server until user re-authenticates
+                        break
+                    }
+                    delay(backoffMs)
+                    backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
                     continue
                 }
                 val (baseUrl, token) = creds
@@ -50,11 +63,22 @@ class RealtimeSyncClient(
                     client.newCall(req).execute().use { resp ->
                         when {
                             resp.code == 401 -> {
-                                runCatching { syncManager.ensureFreshAccessToken(true) }
-                                delay(1_000L)
+                                val refreshed = runCatching { syncManager.ensureFreshAccessToken(true) }.getOrNull()
+                                if (refreshed == null) {
+                                    consecutiveAuthFailures++
+                                    if (consecutiveAuthFailures >= 3) {
+                                        return@launch
+                                    }
+                                    delay(backoffMs)
+                                    backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
+                                } else {
+                                    consecutiveAuthFailures = 0
+                                    delay(1_000L)
+                                }
                             }
                             resp.isSuccessful -> {
                                 backoffMs = 2_000L
+                                consecutiveAuthFailures = 0
                                 val stream = resp.body?.byteStream() ?: return@use
                                 BufferedReader(InputStreamReader(stream)).use { reader ->
                                     while (isActive) {
@@ -66,9 +90,14 @@ class RealtimeSyncClient(
                                                 JsonParser.parseString(payload).asJsonObject
                                                     .get("latestRevision")?.asLong ?: 0L
                                             }.getOrDefault(0L)
-                                            if (remoteRev > syncManager.store.getLastRevision()) {
-                                                runCatching {
+                                            if (remoteRev > syncManager.store.getLastRevision() &&
+                                                !syncManager.store.isAutoSyncPaused()
+                                            ) {
+                                                try {
                                                     syncManager.syncNow(isBackground = true)
+                                                } catch (brake: SyncSafetyBrakeException) {
+                                                    onSafetyBrake?.invoke(brake)
+                                                } catch (_: Exception) {
                                                 }
                                             }
                                         }

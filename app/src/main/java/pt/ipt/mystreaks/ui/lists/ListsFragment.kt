@@ -22,6 +22,7 @@ import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.core.text.HtmlCompat
 import androidx.fragment.app.Fragment
+import androidx.fragment.app.activityViewModels
 import androidx.fragment.app.viewModels
 import androidx.recyclerview.widget.StaggeredGridLayoutManager
 import com.google.android.material.card.MaterialCardView
@@ -48,12 +49,12 @@ class ListsFragment : Fragment(R.layout.fragment_lists) {
     private var _binding: FragmentListsBinding? = null
     private val binding get() = _binding!!
 
-    private val database by lazy { AppDatabase.getDatabase(requireContext()) }
+    private val database by lazy { AppDatabase.getDatabase(requireContext().applicationContext) }
     private val repository by lazy { MyListRepository(database.myListDao()) }
-    private val viewModel: MyListViewModel by viewModels { MyListViewModelFactory(repository) }
+    private val viewModel: MyListViewModel by activityViewModels { MyListViewModelFactory(repository) }
     private val logRepository by lazy { LogRepository(database.appLogDao()) }
-    private val logViewModel: LogViewModel by viewModels { LogViewModelFactory(logRepository) }
-    private val tagViewModel: TagViewModel by viewModels()
+    private val logViewModel: LogViewModel by activityViewModels { LogViewModelFactory(logRepository) }
+    private val tagViewModel: TagViewModel by activityViewModels()
 
     private lateinit var adapter: MyListAdapter
     private var isShowingArchive = false

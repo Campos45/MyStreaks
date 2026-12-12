@@ -41,12 +41,9 @@
             android:action="android.intent.action.VIEW"
             android:targetPackage="pt.ipt.mystreaks"
             android:targetClass="pt.ipt.mystreaks.ui.main.MainActivity">
-            <extra android:name="EXTRA_OPEN_TAB" android:value="3" />
+            <extra android:name="EXTRA_OPEN_TAB" android:value="4" />
+            <extra android:name="EXTRA_ACTION" android:value="ACTION_NEW_LIST" />
         </intent>
-        <intent
-            android:action="android.intent.action.VIEW"
-            android:targetPackage="pt.ipt.mystreaks"
-            android:targetClass="pt.ipt.mystreaks.ui.lists.EditListActivity" />
     </shortcut>
 
 </shortcuts>

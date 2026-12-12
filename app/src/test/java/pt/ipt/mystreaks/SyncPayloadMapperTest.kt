@@ -143,6 +143,8 @@ class SyncPayloadMapperTest {
         val merged = SyncPayloadMapper.streakFromJson("s1", mergedJson, 5L, 1000L, null)
         assertEquals(3, merged.completedDates.size)
         assertTrue(merged.completedDates.containsAll(listOf(day1, day2, day3)))
+        assertEquals(1, merged.history.size)
+        assertEquals(3, merged.history.first().count)
     }
 
     @Test

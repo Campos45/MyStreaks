@@ -13,6 +13,8 @@ import java.util.Locale
 
 class LogAdapter : ListAdapter<AppLog, LogAdapter.LogViewHolder>(LogComparator()) {
 
+    private val dateFormatter = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
+
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): LogViewHolder {
         val binding = ItemLogBinding.inflate(LayoutInflater.from(parent.context), parent, false)
         return LogViewHolder(binding)
@@ -26,10 +28,7 @@ class LogAdapter : ListAdapter<AppLog, LogAdapter.LogViewHolder>(LogComparator()
         fun bind(log: AppLog) {
             binding.tvLogType.text = log.type
             binding.tvLogMessage.text = log.message
-
-            // Formatar a data para algo legível (ex: 12/10/2023 15:30)
-            val sdf = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
-            binding.tvLogDate.text = sdf.format(Date(log.timestamp))
+            binding.tvLogDate.text = dateFormatter.format(Date(log.timestamp))
         }
     }
 

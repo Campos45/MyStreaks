@@ -8,9 +8,11 @@ import android.content.Context
 import android.content.Intent
 import android.view.View
 import android.widget.RemoteViews
+import androidx.core.text.HtmlCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import pt.ipt.mystreaks.R
 import pt.ipt.mystreaks.data.AppDatabase
 import pt.ipt.mystreaks.ui.main.MainActivity
@@ -22,64 +24,76 @@ import java.util.Locale
 class DiaryWidgetProvider : AppWidgetProvider() {
 
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
+        val appContext = context.applicationContext
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val db = AppDatabase.getDatabase(context)
-                val today = LocalDate.now()
-                val startMillis = DateHelper.startOfDayMillis(today)
-                val endMillis = DateHelper.endOfDayMillis(today)
+                withTimeoutOrNull(8_000L) {
+                    val db = AppDatabase.getDatabase(appContext)
+                    val today = LocalDate.now()
+                    val startMillis = DateHelper.startOfDayMillis(today)
+                    val endMillis = DateHelper.endOfDayMillis(today)
 
-                val entry = db.diaryDao().getEntryByDate(startMillis)
-                val pendingTasks = db.taskDao().getPendingTasksByDateRangeSync(startMillis, endMillis)
+                    val entry = db.diaryDao().getEntryByDateIso(today.toString())
+                    val pendingTasks = db.taskDao().getPendingTasksByDateRangeSync(startMillis, endMillis)
 
-                val locale = Locale.getDefault()
-                val dateFmt = DateTimeFormatter.ofPattern("EEE, dd MMM", locale)
-                val dateText = "📖 ${today.format(dateFmt).replaceFirstChar { if (it.isLowerCase()) it.titlecase(locale) else it.toString() }}"
+                    val locale = Locale.getDefault()
+                    val dateFmt = DateTimeFormatter.ofPattern("EEE, dd MMM", locale)
+                    val dateText = "📖 ${today.format(dateFmt).replaceFirstChar { if (it.isLowerCase()) it.titlecase(locale) else it.toString() }}"
 
-                val mainIntent = Intent(context, MainActivity::class.java).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                    putExtra(MainActivity.EXTRA_OPEN_TAB, MainActivity.TAB_DIARY)
-                }
-                val pendingIntent = PendingIntent.getActivity(
-                    context,
-                    DIARY_WIDGET_REQ_CODE,
-                    mainIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-
-                for (appWidgetId in appWidgetIds) {
-                    val views = RemoteViews(context.packageName, R.layout.widget_diary)
-                    views.setTextViewText(R.id.tvWidgetDiaryDate, dateText)
-
-                    // Notas do Dia
-                    val noteContent = entry?.content?.trim()
-                    if (!noteContent.isNullOrBlank()) {
-                        views.setTextViewText(R.id.tvWidgetDiaryNotes, noteContent)
-                    } else {
-                        views.setTextViewText(R.id.tvWidgetDiaryNotes, context.getString(R.string.widget_diary_no_notes))
+                    val mainIntent = Intent(appContext, MainActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        putExtra(MainActivity.EXTRA_OPEN_TAB, MainActivity.TAB_DIARY)
                     }
+                    val pendingIntent = PendingIntent.getActivity(
+                        appContext,
+                        DIARY_WIDGET_REQ_CODE,
+                        mainIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    )
 
-                    // Tarefas de Hoje
-                    val taskCount = pendingTasks.size
-                    if (taskCount > 0) {
-                        views.setViewVisibility(R.id.tvWidgetDiaryTasksBadge, View.VISIBLE)
-                        views.setTextViewText(R.id.tvWidgetDiaryTasksBadge, taskCount.toString())
-                        val preview = pendingTasks.take(2).joinToString(", ") { it.name }
-                        val summary = context.getString(R.string.widget_diary_tasks_count, taskCount) + ": $preview"
-                        views.setTextViewText(R.id.tvWidgetDiaryTasksStatus, summary)
-                    } else {
-                        views.setViewVisibility(R.id.tvWidgetDiaryTasksBadge, View.GONE)
-                        views.setTextViewText(R.id.tvWidgetDiaryTasksStatus, context.getString(R.string.widget_diary_no_tasks))
+                    for (appWidgetId in appWidgetIds) {
+                        val views = RemoteViews(appContext.packageName, R.layout.widget_diary)
+                        views.setTextViewText(R.id.tvWidgetDiaryDate, dateText)
+
+                        // Notas do Dia (limpar HTML e incluir mood se existir)
+                        val rawContent = entry?.content?.trim().orEmpty()
+                        val plainContent = if (rawContent.contains("<") && rawContent.contains(">")) {
+                            HtmlCompat.fromHtml(rawContent, HtmlCompat.FROM_HTML_MODE_COMPACT).toString().trim()
+                        } else {
+                            rawContent
+                        }
+                        val moodPrefix = entry?.mood?.trim()?.takeIf { it.isNotBlank() }?.let { "$it " }.orEmpty()
+                        val combined = (moodPrefix + plainContent).trim()
+                        if (combined.isNotBlank()) {
+                            views.setTextViewText(R.id.tvWidgetDiaryNotes, combined)
+                        } else {
+                            views.setTextViewText(R.id.tvWidgetDiaryNotes, appContext.getString(R.string.widget_diary_no_notes))
+                        }
+
+                        // Tarefas de Hoje
+                        val taskCount = pendingTasks.size
+                        if (taskCount > 0) {
+                            views.setViewVisibility(R.id.tvWidgetDiaryTasksBadge, View.VISIBLE)
+                            views.setTextViewText(R.id.tvWidgetDiaryTasksBadge, taskCount.toString())
+                            val preview = pendingTasks.take(2).joinToString(", ") { it.name }
+                            val summary = appContext.getString(R.string.widget_diary_tasks_count, taskCount) + ": $preview"
+                            views.setTextViewText(R.id.tvWidgetDiaryTasksStatus, summary)
+                        } else {
+                            views.setViewVisibility(R.id.tvWidgetDiaryTasksBadge, View.GONE)
+                            views.setTextViewText(R.id.tvWidgetDiaryTasksStatus, appContext.getString(R.string.widget_diary_no_tasks))
+                        }
+
+                        // Clicar no widget abre a tab Diário da app
+                        views.setOnClickPendingIntent(R.id.widgetDiaryRoot, pendingIntent)
+                        views.setOnClickPendingIntent(R.id.widgetDiaryHeader, pendingIntent)
+                        views.setOnClickPendingIntent(R.id.widgetDiaryBody, pendingIntent)
+
+                        appWidgetManager.updateAppWidget(appWidgetId, views)
                     }
-
-                    // Clicar no widget abre a tab Diário da app
-                    views.setOnClickPendingIntent(R.id.widgetDiaryRoot, pendingIntent)
-                    views.setOnClickPendingIntent(R.id.widgetDiaryHeader, pendingIntent)
-                    views.setOnClickPendingIntent(R.id.widgetDiaryBody, pendingIntent)
-
-                    appWidgetManager.updateAppWidget(appWidgetId, views)
                 }
+            } catch (e: Exception) {
+                e.printStackTrace()
             } finally {
                 pendingResult.finish()
             }

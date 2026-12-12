@@ -6,12 +6,17 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import pt.ipt.mystreaks.data.AppDatabase
 import pt.ipt.mystreaks.data.model.AppLog
 import pt.ipt.mystreaks.data.repository.LogRepository
 import pt.ipt.mystreaks.databinding.ActivityLogsBinding
+import pt.ipt.mystreaks.utils.AppPreferences
 import pt.ipt.mystreaks.utils.setInfoTooltip
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -32,6 +37,8 @@ class LogsActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        AppPreferences.applyDarkMode(AppPreferences.isDarkMode(this))
+        AppPreferences.applyLanguage(AppPreferences.getLanguage(this))
         super.onCreate(savedInstanceState)
         binding = ActivityLogsBinding.inflate(layoutInflater)
         setContentView(binding.root)
@@ -77,26 +84,36 @@ class LogsActivity : AppCompatActivity() {
     }
 
     private fun exportLogsToFile(uri: Uri) {
-        try {
-            contentResolver.openOutputStream(uri)?.use { os ->
-                val writer = os.bufferedWriter()
-                writer.write("--- DIÁRIO DE AÇÕES: MYSTREAKS ---\n")
-                writer.write("Relatório gerado em: ${
-                    SimpleDateFormat(
-                        "dd/MM/yyyy HH:mm",
-                        Locale.getDefault()
-                    ).format(Date())}\n\n")
-
-                val sdf = SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.getDefault())
-                currentLogs.forEach { log ->
-                    val date = sdf.format(Date(log.timestamp))
-                    writer.write("[$date] [${log.type}] ${log.message}\n")
+        val logsSnapshot = currentLogs.toList()
+        val appContext = applicationContext
+        lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val os = appContext.contentResolver.openOutputStream(uri)
+                        ?: throw IllegalStateException("Não foi possível abrir o ficheiro de destino.")
+                    val locale = Locale.getDefault()
+                    val headerFmt = SimpleDateFormat("dd/MM/yyyy HH:mm", locale)
+                    val rowFmt = SimpleDateFormat("dd/MM/yyyy HH:mm:ss", locale)
+                    os.use { stream ->
+                        stream.bufferedWriter().use { writer ->
+                            writer.write("--- DIÁRIO DE AÇÕES: MYSTREAKS ---\n")
+                            writer.write("Relatório gerado em: ${headerFmt.format(Date())}\n\n")
+                            for (log in logsSnapshot) {
+                                val date = rowFmt.format(Date(log.timestamp))
+                                writer.write("[$date] [${log.type}] ${log.message}\n")
+                            }
+                            writer.flush()
+                        }
+                    }
                 }
-                writer.flush()
+                if (!isFinishing && !isDestroyed) {
+                    Toast.makeText(this@LogsActivity, "Relatório TXT guardado com sucesso! 📄", Toast.LENGTH_LONG).show()
+                }
+            } catch (e: Exception) {
+                if (!isFinishing && !isDestroyed) {
+                    Toast.makeText(this@LogsActivity, "Erro ao exportar: ${e.message}", Toast.LENGTH_SHORT).show()
+                }
             }
-            Toast.makeText(this, "Relatório TXT guardado com sucesso! 📄", Toast.LENGTH_LONG).show()
-        } catch (e: Exception) {
-            Toast.makeText(this, "Erro ao exportar: ${e.message}", Toast.LENGTH_SHORT).show()
         }
     }
 }

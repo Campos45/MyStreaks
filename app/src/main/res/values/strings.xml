@@ -188,4 +188,57 @@
     <string name="sync_local_account_btn">Conta no Servidor (Criar / Entrar)</string>
     <string name="sync_safety_brake_title">Proteção Anti-Regressão MyStreaks</string>
     <string name="sync_safety_brake_body">Sincronização automática pausada: o servidor tem dados mais antigos ou várias eliminações. Toca para pré-visualizar.</string>
+
+    <!-- Medals -->
+    <string name="medals_hall_title">Sala de Troféus 🏆</string>
+    <string name="medal_achieved_with">Alcançado com:\n%1$s</string>
+    <string name="medal_load_error">Erro ao carregar medalhas: %1$s</string>
+    <string name="medal_spark_name">A Faísca</string>
+    <string name="medal_spark_desc">3 dias seguidos</string>
+    <string name="medal_campfire_name">A Fogueira</string>
+    <string name="medal_campfire_desc">7 dias seguidos</string>
+    <string name="medal_volcano_name">O Vulcão</string>
+    <string name="medal_volcano_desc">30 dias seguidos</string>
+    <string name="medal_legend_name">Lenda Viva</string>
+    <string name="medal_legend_desc">100 dias seguidos</string>
+    <string name="medal_first_step_name">Primeiro Passo</string>
+    <string name="medal_first_step_desc">1ª tarefa concluída</string>
+    <string name="medal_machine_name">A Máquina</string>
+    <string name="medal_machine_desc">50 tarefas concluídas</string>
+    <string name="medal_perfectionist_name">Perfeccionista</string>
+    <string name="medal_perfectionist_desc">Tarefa com 5+ passos</string>
+    <string name="medal_organizer_name">Mestre da Organização</string>
+    <string name="medal_organizer_desc">Usar 3+ Tags</string>
+    <string name="medal_early_bird_name">O Madrugador</string>
+    <string name="medal_early_bird_desc">Tarefa antes das 8h</string>
+    <string name="medal_night_owl_name">A Coruja</string>
+    <string name="medal_night_owl_desc">Tarefa na última hora</string>
+    <string name="medal_weekend_name">Fim de Semana</string>
+    <string name="medal_weekend_desc">Concluir ao Sáb/Dom</string>
+
+    <!-- Actions, Recurrence, Trash, Diary Reminder & Delete Account -->
+    <string name="action_edit">Editar</string>
+    <string name="clear_due_date">Limpar prazo</string>
+    <string name="task_due_cleared">Prazo removido</string>
+    <string name="week_delete_series_prompt">Esta atividade faz parte de uma série recorrente. O que pretendes eliminar?</string>
+    <string name="week_delete_single">Apenas este dia</string>
+    <string name="week_delete_series">Toda a série</string>
+    <string name="diary_reminder_title">Lembrete Diário do Diário</string>
+    <string name="diary_reminder_updated">Lembrete do Diário atualizado para %1$02d:%2$02d</string>
+    <string name="trash_title">Lixeira</string>
+    <string name="trash_empty">A lixeira está vazia.</string>
+    <string name="trash_item_prompt">Pretendes restaurar este item ou eliminá-lo permanentemente?</string>
+    <string name="trash_restore">Restaurar</string>
+    <string name="trash_purge_one">Eliminar permanentemente</string>
+    <string name="trash_empty_all">Esvaziar Lixeira</string>
+    <string name="trash_empty_confirm">Eliminar permanentemente todos os itens na lixeira? Esta ação é irreversível.</string>
+    <string name="trash_restored">Item restaurado com sucesso!</string>
+    <string name="trash_purged">Eliminado permanentemente.</string>
+    <string name="sync_delete_account">Eliminar Conta no Servidor</string>
+    <string name="sync_delete_account_title">Eliminar Conta?</string>
+    <string name="sync_delete_account_msg">Isto irá apagar permanentemente a tua conta, registos sincronizados e backups no servidor CasaOS. Os dados locais permanecem neste dispositivo.</string>
+    <string name="sync_delete_account_confirm_title">Confirmar Eliminação</string>
+    <string name="sync_delete_account_confirm_msg">Escreve ELIMINAR para confirmar a eliminação permanente da conta no servidor.</string>
+    <string name="sync_delete_account_mismatch">Texto de confirmação incorreto.</string>
+    <string name="sync_delete_account_done">Conta eliminada do servidor.</string>
 </resources>

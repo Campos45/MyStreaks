@@ -7,7 +7,11 @@ import java.util.UUID
 
 @Entity(
     tableName = "lists_table",
-    indices = [Index(value = ["syncId"], unique = true)]
+    indices = [
+        Index(value = ["syncId"], unique = true),
+        Index(value = ["deletedAt", "isArchived"]),
+        Index(value = ["isDirty"])
+    ]
 )
 data class MyList(
     @PrimaryKey(autoGenerate = true)

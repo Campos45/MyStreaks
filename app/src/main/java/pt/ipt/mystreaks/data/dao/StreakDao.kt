@@ -26,13 +26,22 @@ interface StreakDao {
     @Query("UPDATE streaks_table SET deletedAt = :now, updatedAt = :now, isDirty = 1 WHERE id = :id")
     suspend fun softDelete(id: Int, now: Long)
 
+    @Query("UPDATE streaks_table SET deletedAt = NULL, updatedAt = :now, isDirty = 1 WHERE id = :id")
+    suspend fun restoreDeleted(id: Int, now: Long)
+
+    @Query("SELECT * FROM streaks_table WHERE deletedAt IS NOT NULL ORDER BY deletedAt DESC")
+    suspend fun getDeletedStreaksSync(): List<Streak>
+
+    @Query("DELETE FROM streaks_table WHERE id = :id")
+    suspend fun purgeById(id: Int)
+
     @Query("SELECT * FROM streaks_table WHERE isArchived = 0 AND deletedAt IS NULL ORDER BY orderIndex ASC, id ASC")
     fun getActiveStreaks(): Flow<List<Streak>>
 
     @Query("SELECT * FROM streaks_table WHERE isArchived = 1 AND deletedAt IS NULL ORDER BY id ASC")
     fun getArchivedStreaks(): Flow<List<Streak>>
 
-    @Query("SELECT * FROM streaks_table WHERE isArchived = 0 AND deletedAt IS NULL")
+    @Query("SELECT * FROM streaks_table WHERE isArchived = 0 AND deletedAt IS NULL ORDER BY orderIndex ASC, id ASC")
     suspend fun getActiveStreaksList(): List<Streak>
 
     @Update
@@ -43,6 +52,12 @@ interface StreakDao {
 
     @Query("SELECT * FROM streaks_table WHERE deletedAt IS NULL")
     suspend fun getAllStreaksSync(): List<Streak>
+
+    @Query("SELECT * FROM streaks_table")
+    suspend fun getAllStreaksIncludingDeletedSync(): List<Streak>
+
+    @Query("UPDATE streaks_table SET tag = :newName, updatedAt = :now, isDirty = 1 WHERE LOWER(TRIM(tag)) = LOWER(TRIM(:oldName)) AND deletedAt IS NULL")
+    suspend fun renameTag(oldName: String, newName: String, now: Long)
 
     @Query("SELECT DISTINCT tag FROM streaks_table WHERE tag IS NOT NULL AND tag != '' AND deletedAt IS NULL")
     suspend fun getAllTagsSync(): List<String>

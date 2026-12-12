@@ -21,7 +21,8 @@ class SyncWorker(
         val syncManager = SyncManager(applicationContext)
         if (!syncManager.store.isAuthenticated() ||
             !syncManager.store.isVaultUnlocked() ||
-            syncManager.store.getServerUrl().isBlank()
+            syncManager.store.getServerUrl().isBlank() ||
+            syncManager.store.isAutoSyncPaused()
         ) {
             return Result.success()
         }
@@ -33,6 +34,7 @@ class SyncWorker(
             }
             Result.success()
         } catch (_: SyncSafetyBrakeException) {
+            syncManager.store.setAutoSyncPaused(true)
             showSafetyBrakeNotification()
             Result.success()
         } catch (e: Exception) {
@@ -65,7 +67,7 @@ class SyncWorker(
         )
 
         val notification = NotificationCompat.Builder(applicationContext, channelId)
-            .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(applicationContext.getString(R.string.sync_safety_brake_title))
             .setContentText(applicationContext.getString(R.string.sync_safety_brake_body))
             .setStyle(NotificationCompat.BigTextStyle().bigText(applicationContext.getString(R.string.sync_safety_brake_body)))
@@ -101,7 +103,7 @@ class SyncWorker(
         )
 
         val notification = NotificationCompat.Builder(applicationContext, channelId)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(applicationContext.getString(R.string.sync_conflicts_notif_title))
             .setContentText(applicationContext.getString(R.string.sync_conflicts_notif_body, count))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
