@@ -280,46 +280,63 @@ class WeekFragment : Fragment(R.layout.fragment_week) {
 
             holder.tasksContainer.removeAllViews()
             val dayTasks = tasksByDay[dayDate].orEmpty()
-            val allDayTasks = dayTasks.filter { it.isAllDay }
+            val pendingUntimedTasks = dayTasks.filter { it.isAllDay && !it.isCompleted }
+            val completedUntimedTasks = dayTasks.filter { it.isAllDay && it.isCompleted }
             val timedTasks = dayTasks.filter { !it.isAllDay }
             val pendingStreaks = allActiveStreaks.filter {
                 StreakScheduleHelper.isStreakPendingOnDay(it, dayDate, today)
             }
+            val pendingTotal = pendingUntimedTasks.size + pendingStreaks.size
 
-            if (allDayTasks.isNotEmpty()) {
+            if (pendingTotal > 0) {
                 val isExpanded = expandedAllDayDays.contains(dayDate)
                 holder.tasksContainer.addView(
-                    createAllDayHeader(dayDate, allDayTasks.size, isExpanded, dp, primaryColor, primaryTextColor, bgColorNeutral)
+                    createAllDayHeader(dayDate, pendingTotal, isExpanded, dp, primaryColor, primaryTextColor, bgColorNeutral)
                 )
                 if (isExpanded) {
-                    for (task in allDayTasks) {
-                        holder.tasksContainer.addView(
-                            createAllDayTaskCard(dayDate, task, dp, primaryColor, primaryTextColor, secondaryColor, surfaceColor)
-                        )
+                    if (pendingStreaks.isNotEmpty()) {
+                        val streakLabel = TextView(ctx).apply {
+                            text = "Streaks (${pendingStreaks.size})"
+                            textSize = 9.5f
+                            setTypeface(null, Typeface.BOLD)
+                            setTextColor(secondaryColor)
+                            setPadding(0, (2 * dp).toInt(), 0, (2 * dp).toInt())
+                        }
+                        holder.tasksContainer.addView(streakLabel)
+                        for (streak in pendingStreaks) {
+                            holder.tasksContainer.addView(
+                                createPendingStreakPill(dayDate, today, streak, dp, primaryTextColor, bgColorNeutral, secondaryColor)
+                            )
+                        }
+                    }
+                    if (pendingUntimedTasks.isNotEmpty()) {
+                        val untimedLabel = TextView(ctx).apply {
+                            text = "Sem hora (${pendingUntimedTasks.size})"
+                            textSize = 9.5f
+                            setTypeface(null, Typeface.BOLD)
+                            setTextColor(secondaryColor)
+                            setPadding(0, (2 * dp).toInt(), 0, (2 * dp).toInt())
+                        }
+                        holder.tasksContainer.addView(untimedLabel)
+                        for (task in pendingUntimedTasks) {
+                            holder.tasksContainer.addView(
+                                createAllDayTaskCard(dayDate, task, dp, primaryColor, primaryTextColor, secondaryColor, surfaceColor)
+                            )
+                        }
                     }
                 }
+            }
+
+            for (task in completedUntimedTasks) {
+                holder.tasksContainer.addView(
+                    createActivityCard(dayDate, task, dp, primaryColor, secondaryColor, bgColorNeutral)
+                )
             }
 
             for (task in timedTasks) {
                 holder.tasksContainer.addView(
                     createActivityCard(dayDate, task, dp, primaryColor, secondaryColor, bgColorNeutral)
                 )
-            }
-
-            if (pendingStreaks.isNotEmpty()) {
-                val label = TextView(ctx).apply {
-                    text = "Streaks (${pendingStreaks.size})"
-                    textSize = 9.5f
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(secondaryColor)
-                    setPadding(0, (4 * dp).toInt(), 0, (2 * dp).toInt())
-                }
-                holder.tasksContainer.addView(label)
-                for (streak in pendingStreaks) {
-                    holder.tasksContainer.addView(
-                        createPendingStreakPill(dayDate, today, streak, dp, primaryTextColor, bgColorNeutral, secondaryColor)
-                    )
-                }
             }
         }
     }
@@ -336,7 +353,7 @@ class WeekFragment : Fragment(R.layout.fragment_week) {
         val ctx = requireContext()
         val arrow = if (isExpanded) "▾" else "▸"
         return TextView(ctx).apply {
-            text = "Sem hora ($count) $arrow"
+            text = "Por fazer ($count) $arrow"
             textSize = 10f
             setTypeface(null, Typeface.BOLD)
             setTextColor(primaryTextColor)
@@ -511,7 +528,12 @@ class WeekFragment : Fragment(R.layout.fragment_week) {
             startZdt.format(TIME_FMT)
         }
 
-        val textColor = if (task.isCompleted) secondaryColor else Color.WHITE
+        val activeTextColor = if (androidx.core.graphics.ColorUtils.calculateLuminance(primaryColor) > 0.45) {
+            Color.parseColor("#111827")
+        } else {
+            Color.WHITE
+        }
+        val textColor = if (task.isCompleted) secondaryColor else activeTextColor
 
         val tvTime = TextView(ctx).apply {
             text = timeText
