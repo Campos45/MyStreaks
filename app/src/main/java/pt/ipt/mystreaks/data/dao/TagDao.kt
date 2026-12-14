@@ -50,7 +50,7 @@ interface TagDao {
     @Query("SELECT * FROM tags WHERE syncId = :syncId LIMIT 1")
     suspend fun getTagBySyncId(syncId: String): Tag?
 
-    @Query("UPDATE tags SET baseRevision = :rev, isDirty = 0 WHERE syncId = :syncId AND updatedAt = :expectedUpdatedAt")
+    @Query("UPDATE tags SET baseRevision = :rev, isDirty = CASE WHEN updatedAt = :expectedUpdatedAt THEN 0 ELSE isDirty END WHERE syncId = :syncId")
     suspend fun markSynced(syncId: String, rev: Long, expectedUpdatedAt: Long)
 
     @Query("UPDATE tags SET baseRevision = :rev, isDirty = 1 WHERE syncId = :syncId")

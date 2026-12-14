@@ -218,4 +218,86 @@ class SyncPayloadMapperTest {
         assertEquals("https://casaos.tail123.ts.net", pt.ipt.mystreaks.sync.SyncManager.normalizeServerUrl("HTTPS://casaos.tail123.ts.net/"))
         assertEquals("http://100.64.0.10:8443", pt.ipt.mystreaks.sync.SyncManager.normalizeServerUrl("HTTP://100.64.0.10:8443/"))
     }
+
+    @Test
+    fun areEntitiesSemanticallyEqual_handlesDerivedStreakNoiseAndRealChanges() {
+        val localStreak = """
+            {
+              "sync_id":"s-1",
+              "name":"Corrida",
+              "type":"D",
+              "is_archived":false,
+              "order_index":0,
+              "remind_hour":8,
+              "remind_minute":0,
+              "tag":"",
+              "completed_dates_json":"[1700000000000,1700172800000]",
+              "notify_days_json":"[5,1]",
+              "history_json":"[{\"count\":1}]"
+            }
+        """.trimIndent()
+        val remoteStreak = """
+            {
+              "sync_id":"s-1",
+              "name":"Corrida",
+              "type":"D",
+              "is_archived":false,
+              "order_index":0,
+              "remind_hour":8,
+              "remind_minute":0,
+              "tag":null,
+              "completed_dates_json":"[1700172800000,1700000000000]",
+              "notify_days_json":"[1,5]",
+              "history_json":"[]"
+            }
+        """.trimIndent()
+        assertTrue(SyncPayloadMapper.areEntitiesSemanticallyEqual("streak", localStreak, null, remoteStreak, null))
+
+        val changedStreak = remoteStreak.replace("Corrida", "Corrida 5km")
+        assertFalse(SyncPayloadMapper.areEntitiesSemanticallyEqual("streak", localStreak, null, changedStreak, null))
+
+        // Delete vs active must never be treated as equal; delete vs delete is equal
+        assertFalse(SyncPayloadMapper.areEntitiesSemanticallyEqual("streak", localStreak, null, remoteStreak, 999L))
+        assertTrue(SyncPayloadMapper.areEntitiesSemanticallyEqual("streak", localStreak, 500L, remoteStreak, 999L))
+
+        val taskA = SyncPayloadMapper.taskToJson(
+            Task(
+                name = "Ler livro",
+                isCompleted = true,
+                subTasks = listOf(SubTask("Cap 1", true, "sub-a")),
+                priority = 4,
+                notes = "",
+                syncId = "t-1"
+            )
+        )
+        val taskB = """
+            {
+              "sync_id":"t-1",
+              "name":"Ler livro",
+              "is_completed":true,
+              "completion_date":null,
+              "priority":4,
+              "tag":null,
+              "order_index":0,
+              "notes":null,
+              "due_date":null,
+              "end_date":null,
+              "reminder_minutes_before":15,
+              "recurrence_id":null,
+              "is_archived":false,
+              "completion_note":null,
+              "subtasks":[{"sync_id":"other-uuid","name":"Cap 1","is_completed":true,"order_index":0}]
+            }
+        """.trimIndent()
+        assertTrue(SyncPayloadMapper.areEntitiesSemanticallyEqual("task", taskA, null, taskB, null))
+        assertFalse(
+            SyncPayloadMapper.areEntitiesSemanticallyEqual(
+                "task",
+                taskA,
+                null,
+                taskB.replace("\"is_completed\":true", "\"is_completed\":false"),
+                null
+            )
+        )
+    }
 }

@@ -31,9 +31,14 @@ class StreakRepository(private val streakDao: StreakDao) {
 
     suspend fun update(streak: Streak) {
         val now = System.currentTimeMillis()
+        val resolvedSyncId = streak.syncId.ifBlank { UUID.randomUUID().toString() }
+        val latestRev = streakDao.getStreakBySyncId(resolvedSyncId)?.baseRevision
+            ?: streakDao.getStreakById(streak.id)?.baseRevision
+            ?: 0L
         val prepared = streak.withSyncedDynamicState(now).copy(
-            syncId = streak.syncId.ifBlank { UUID.randomUUID().toString() },
+            syncId = resolvedSyncId,
             updatedAt = now,
+            baseRevision = maxOf(streak.baseRevision, latestRev),
             isDirty = true
         )
         streakDao.update(prepared)

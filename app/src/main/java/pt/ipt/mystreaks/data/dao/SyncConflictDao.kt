@@ -40,6 +40,9 @@ interface SyncConflictDao {
     @Query("UPDATE sync_conflicts SET resolved = 1 WHERE id = :id")
     suspend fun markResolved(id: Int)
 
+    @Query("UPDATE sync_conflicts SET resolved = 1 WHERE entityType = :entityType AND entitySyncId = :entitySyncId AND resolved = 0")
+    suspend fun markResolvedForEntity(entityType: String, entitySyncId: String)
+
     @Query("DELETE FROM sync_conflicts WHERE resolved = 1")
     suspend fun clearResolved()
 }

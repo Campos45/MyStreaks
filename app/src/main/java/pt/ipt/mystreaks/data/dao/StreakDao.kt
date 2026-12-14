@@ -69,7 +69,7 @@ interface StreakDao {
     @Query("SELECT * FROM streaks_table WHERE syncId = :syncId LIMIT 1")
     suspend fun getStreakBySyncId(syncId: String): Streak?
 
-    @Query("UPDATE streaks_table SET baseRevision = :rev, isDirty = 0 WHERE syncId = :syncId AND updatedAt = :expectedUpdatedAt")
+    @Query("UPDATE streaks_table SET baseRevision = :rev, isDirty = CASE WHEN updatedAt = :expectedUpdatedAt THEN 0 ELSE isDirty END WHERE syncId = :syncId")
     suspend fun markSynced(syncId: String, rev: Long, expectedUpdatedAt: Long)
 
     @Query("UPDATE streaks_table SET baseRevision = :rev, isDirty = 1 WHERE syncId = :syncId")

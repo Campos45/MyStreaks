@@ -602,14 +602,49 @@ class SyncManager(private val context: Context) {
         return result
     }
 
+    private suspend fun loadLocalEntityState(entityType: String, syncId: String): LocalEntitySnapshot? {
+        return when (entityType) {
+            "streak" -> db.streakDao().getStreakBySyncId(syncId)?.let { s ->
+                LocalEntitySnapshot(s.updatedAt, s.deletedAt, s.isDirty) { SyncPayloadMapper.streakToJson(s) }
+            }
+            "task" -> db.taskDao().getTaskBySyncId(syncId)?.let { t ->
+                LocalEntitySnapshot(t.updatedAt, t.deletedAt, t.isDirty) { SyncPayloadMapper.taskToJson(t) }
+            }
+            "list" -> db.myListDao().getListBySyncId(syncId)?.let { l ->
+                LocalEntitySnapshot(l.updatedAt, l.deletedAt, l.isDirty) { SyncPayloadMapper.listToJson(l) }
+            }
+            "tag" -> db.tagDao().getTagBySyncId(syncId)?.let { tg ->
+                LocalEntitySnapshot(tg.updatedAt, tg.deletedAt, tg.isDirty) { SyncPayloadMapper.tagToJson(tg) }
+            }
+            "diary" -> db.diaryDao().getEntryBySyncId(syncId)?.let { d ->
+                LocalEntitySnapshot(d.updatedAt, d.deletedAt, d.isDirty) { SyncPayloadMapper.diaryToJson(d) }
+            }
+            else -> null
+        }
+    }
+
+    private suspend fun hasAnyDirtyRecords(): Boolean {
+        return db.streakDao().getDirtyStreaks().isNotEmpty() ||
+            db.taskDao().getDirtyTasks().isNotEmpty() ||
+            db.myListDao().getDirtyLists().isNotEmpty() ||
+            db.tagDao().getDirtyTags().isNotEmpty() ||
+            db.diaryDao().getDirtyEntries().isNotEmpty()
+    }
+
+    private data class DirtyLocalInfo(
+        val updatedAt: Long,
+        val deletedAt: Long?,
+        val json: String
+    )
+
     private data class DirtyCollected(
-        val dirtyMap: Map<Pair<String, String>, Pair<Long, String>>,
+        val dirtyMap: Map<Pair<String, String>, DirtyLocalInfo>,
         val pushRecords: List<PushRecordDto>,
         val previewItems: List<SyncPreviewItem>
     )
 
     private suspend fun collectDirtyRecords(dek: ByteArray?): DirtyCollected {
-        val dirtyMap = mutableMapOf<Pair<String, String>, Pair<Long, String>>()
+        val dirtyMap = mutableMapOf<Pair<String, String>, DirtyLocalInfo>()
         val pushRecords = mutableListOf<PushRecordDto>()
         val previewItems = mutableListOf<SyncPreviewItem>()
 
@@ -621,7 +656,7 @@ class SyncManager(private val context: Context) {
             deletedAt: Long?,
             json: String
         ) {
-            dirtyMap[entityType to syncId] = updatedAt to json
+            dirtyMap[entityType to syncId] = DirtyLocalInfo(updatedAt, deletedAt, json)
             if (dek != null) {
                 pushRecords.add(
                     PushRecordDto(
@@ -768,10 +803,24 @@ class SyncManager(private val context: Context) {
         }
     }
 
+    suspend fun syncIfRemoteRevisionNewer(remoteRevision: Long): SyncResult? = syncMutex.withLock {
+        if (remoteRevision <= store.getLastRevision() && !hasAnyDirtyRecords()) {
+            return@withLock null
+        }
+        syncNowLocked(isBackground = true, forceOverwriteOlder = false)
+    }
+
     suspend fun syncNow(
         isBackground: Boolean = false,
         forceOverwriteOlder: Boolean = false
     ): SyncResult = syncMutex.withLock {
+        syncNowLocked(isBackground, forceOverwriteOlder)
+    }
+
+    private suspend fun syncNowLocked(
+        isBackground: Boolean,
+        forceOverwriteOlder: Boolean
+    ): SyncResult {
         val (baseUrl, api) = requireApi()
         val dek = store.loadDek() ?: throw IllegalStateException("Cofre E2EE bloqueado.")
         val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifBlank { "Android" }
@@ -812,13 +861,31 @@ class SyncManager(private val context: Context) {
                 db.withTransaction {
                     for (applied in pushBody.applied) {
                         pushedAppliedKeys.add(Triple(applied.entityType, applied.syncId, applied.newRevision))
-                        val expectedUpdatedAt = dirty.dirtyMap[applied.entityType to applied.syncId]?.first ?: continue
+                        val expectedUpdatedAt = dirty.dirtyMap[applied.entityType to applied.syncId]?.updatedAt ?: continue
                         markEntitySynced(applied.entityType, applied.syncId, applied.newRevision, expectedUpdatedAt)
                     }
 
                     for (conflict in pushBody.conflicts) {
                         val remotePlain = CryptoManager.decryptE2eePayload(dek, conflict.remoteCiphertextB64)
-                        val localJson = dirty.dirtyMap[conflict.entityType to conflict.syncId]?.second
+                        val localInfo = dirty.dirtyMap[conflict.entityType to conflict.syncId]
+                        if (SyncPayloadMapper.areEntitiesSemanticallyEqual(
+                                entityType = conflict.entityType,
+                                localJson = localInfo?.json,
+                                localDeletedAt = localInfo?.deletedAt,
+                                remoteJson = remotePlain,
+                                remoteDeletedAt = conflict.remoteDeletedAt
+                            )
+                        ) {
+                            markEntitySynced(
+                                entityType = conflict.entityType,
+                                syncId = conflict.syncId,
+                                newRevision = conflict.serverRevision,
+                                expectedUpdatedAt = localInfo?.updatedAt ?: 0L
+                            )
+                            db.syncConflictDao().markResolvedForEntity(conflict.entityType, conflict.syncId)
+                            continue
+                        }
+                        val localJson = localInfo?.json
                         val label = SyncPayloadMapper.extractLabelFromEntityJson(remotePlain, conflict.syncId)
                         val wrapperJson = SyncPayloadMapper.buildConflictWrapperJson(
                             entityJson = remotePlain,
@@ -887,8 +954,32 @@ class SyncManager(private val context: Context) {
             var pulledAlarmEntities = false
             db.withTransaction {
                 for (item in bufferedPulls) {
-                    val localState = localStates[item.entityType to item.syncId]
-                    if (localState != null && localState.isDirty) {
+                    val freshState = loadLocalEntityState(item.entityType, item.syncId)
+                    if (freshState != null && freshState.isDirty) {
+                        val localJson = freshState.entityJsonProvider()
+                        if (SyncPayloadMapper.areEntitiesSemanticallyEqual(
+                                entityType = item.entityType,
+                                localJson = localJson,
+                                localDeletedAt = freshState.deletedAt,
+                                remoteJson = item.entityJson,
+                                remoteDeletedAt = item.deletedAt
+                            )
+                        ) {
+                            applyRemoteEntity(
+                                entityType = item.entityType,
+                                syncId = item.syncId,
+                                entityJson = item.entityJson,
+                                revision = item.revision,
+                                updatedAt = item.updatedAt,
+                                deletedAt = item.deletedAt
+                            )
+                            db.syncConflictDao().markResolvedForEntity(item.entityType, item.syncId)
+                            if (item.entityType == "task" || item.entityType == "streak") {
+                                pulledAlarmEntities = true
+                            }
+                            pulled++
+                            continue
+                        }
                         val label = SyncPayloadMapper.extractLabelFromEntityJson(item.entityJson, item.syncId)
                         val wrapperJson = SyncPayloadMapper.buildConflictWrapperJson(
                             entityJson = item.entityJson,
@@ -901,7 +992,7 @@ class SyncManager(private val context: Context) {
                             entitySyncId = item.syncId,
                             fieldName = "rev:${item.revision}",
                             description = "Alteração remota vs local em ${item.entityType} '$label'",
-                            localValue = localState.entityJsonProvider(),
+                            localValue = localJson,
                             remoteValue = wrapperJson
                         )
                         if (createdNew) conflictsCreated++
@@ -935,7 +1026,7 @@ class SyncManager(private val context: Context) {
             DiaryWidgetProvider.triggerUpdate(appContext)
             StreakWidgetProvider.triggerUpdate(appContext)
 
-            return@withLock SyncResult(
+            return SyncResult(
                 pushed = totalPushed,
                 pulled = pulled,
                 conflictsCreated = conflictsCreated,

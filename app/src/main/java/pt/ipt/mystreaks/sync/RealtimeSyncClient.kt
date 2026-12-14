@@ -124,7 +124,7 @@ class RealtimeSyncClient(
                                                 !syncManager.store.isAutoSyncPaused()
                                             ) {
                                                 try {
-                                                    syncManager.syncNow(isBackground = true)
+                                                    syncManager.syncIfRemoteRevisionNewer(remoteRev)
                                                 } catch (brake: SyncSafetyBrakeException) {
                                                     onSafetyBrake?.invoke(brake)
                                                 } catch (_: Exception) {

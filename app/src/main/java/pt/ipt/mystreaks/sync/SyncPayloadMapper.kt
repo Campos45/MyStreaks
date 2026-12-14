@@ -424,6 +424,112 @@ object SyncPayloadMapper {
         }.getOrDefault(if (showRemote) (remoteWrapperJson ?: "—") else (localJson ?: "—"))
     }
 
+    fun areEntitiesSemanticallyEqual(
+        entityType: String,
+        localJson: String?,
+        localDeletedAt: Long?,
+        remoteJson: String,
+        remoteDeletedAt: Long?
+    ): Boolean {
+        val localDeleted = localDeletedAt != null
+        val remoteDeleted = remoteDeletedAt != null
+        if (localDeleted && remoteDeleted) return true
+        if (localDeleted != remoteDeleted) return false
+        if (localJson.isNullOrBlank()) return false
+
+        val localObj = runCatching { JsonParser.parseString(localJson).asJsonObject }.getOrNull() ?: return false
+        val remoteObj = runCatching { JsonParser.parseString(remoteJson).asJsonObject }.getOrNull() ?: return false
+
+        return when (entityType) {
+            "streak" -> {
+                (localObj.getStringOrNull("name") ?: "") == (remoteObj.getStringOrNull("name") ?: "") &&
+                    (localObj.getStringOrNull("type") ?: "D") == (remoteObj.getStringOrNull("type") ?: "D") &&
+                    localObj.getBooleanOrFalse("is_archived") == remoteObj.getBooleanOrFalse("is_archived") &&
+                    localObj.getIntOrDefault("order_index", 0) == remoteObj.getIntOrDefault("order_index", 0) &&
+                    localObj.getIntOrNull("remind_hour") == remoteObj.getIntOrNull("remind_hour") &&
+                    localObj.getIntOrNull("remind_minute") == remoteObj.getIntOrNull("remind_minute") &&
+                    localObj.getNormalizedStringOrNull("tag") == remoteObj.getNormalizedStringOrNull("tag") &&
+                    normalizedStreakDays(localObj) == normalizedStreakDays(remoteObj) &&
+                    normalizedIntSet(localObj, "notify_days_json") == normalizedIntSet(remoteObj, "notify_days_json")
+            }
+            "task" -> {
+                (localObj.getStringOrNull("name") ?: "") == (remoteObj.getStringOrNull("name") ?: "") &&
+                    localObj.getBooleanOrFalse("is_completed") == remoteObj.getBooleanOrFalse("is_completed") &&
+                    localObj.getLongOrNull("completion_date") == remoteObj.getLongOrNull("completion_date") &&
+                    localObj.getIntOrDefault("priority", 3).coerceIn(1, 5) ==
+                    remoteObj.getIntOrDefault("priority", 3).coerceIn(1, 5) &&
+                    localObj.getNormalizedStringOrNull("tag") == remoteObj.getNormalizedStringOrNull("tag") &&
+                    localObj.getIntOrDefault("order_index", 0) == remoteObj.getIntOrDefault("order_index", 0) &&
+                    localObj.getNormalizedStringOrNull("notes") == remoteObj.getNormalizedStringOrNull("notes") &&
+                    localObj.getLongOrNull("due_date") == remoteObj.getLongOrNull("due_date") &&
+                    localObj.getLongOrNull("end_date") == remoteObj.getLongOrNull("end_date") &&
+                    localObj.getIntOrNull("reminder_minutes_before") ==
+                    remoteObj.getIntOrNull("reminder_minutes_before") &&
+                    localObj.getNormalizedStringOrNull("recurrence_id") ==
+                    remoteObj.getNormalizedStringOrNull("recurrence_id") &&
+                    localObj.getBooleanOrFalse("is_archived") == remoteObj.getBooleanOrFalse("is_archived") &&
+                    localObj.getNormalizedStringOrNull("completion_note") ==
+                    remoteObj.getNormalizedStringOrNull("completion_note") &&
+                    normalizedSubtasks(localObj) == normalizedSubtasks(remoteObj)
+            }
+            "list" -> {
+                (localObj.getStringOrNull("name") ?: "Sem título") ==
+                    (remoteObj.getStringOrNull("name") ?: "Sem título") &&
+                    (localObj.getStringOrNull("content") ?: "") == (remoteObj.getStringOrNull("content") ?: "") &&
+                    localObj.getNormalizedStringOrNull("tag") == remoteObj.getNormalizedStringOrNull("tag") &&
+                    localObj.getNormalizedStringOrNull("background_color")?.lowercase(Locale.ROOT) ==
+                    remoteObj.getNormalizedStringOrNull("background_color")?.lowercase(Locale.ROOT) &&
+                    localObj.getBooleanOrFalse("is_pinned") == remoteObj.getBooleanOrFalse("is_pinned") &&
+                    localObj.getIntOrDefault("order_index", 0) == remoteObj.getIntOrDefault("order_index", 0) &&
+                    localObj.getBooleanOrFalse("is_archived") == remoteObj.getBooleanOrFalse("is_archived")
+            }
+            "tag" -> {
+                (localObj.getStringOrNull("name") ?: "") == (remoteObj.getStringOrNull("name") ?: "") &&
+                    (localObj.getStringOrNull("color") ?: "#757575").lowercase(Locale.ROOT) ==
+                    (remoteObj.getStringOrNull("color") ?: "#757575").lowercase(Locale.ROOT) &&
+                    (localObj.getStringOrNull("type") ?: "S") == (remoteObj.getStringOrNull("type") ?: "S")
+            }
+            "diary" -> {
+                (localObj.getStringOrNull("date_iso") ?: "") == (remoteObj.getStringOrNull("date_iso") ?: "") &&
+                    (localObj.getStringOrNull("content") ?: "") == (remoteObj.getStringOrNull("content") ?: "") &&
+                    localObj.getNormalizedStringOrNull("mood") == remoteObj.getNormalizedStringOrNull("mood")
+            }
+            else -> localObj == remoteObj
+        }
+    }
+
+    private fun JsonObject.getNormalizedStringOrNull(key: String): String? {
+        return getStringOrNull(key)?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun normalizedIntSet(obj: JsonObject, key: String): List<Long> {
+        val raw = obj.getStringOrNull(key) ?: return emptyList()
+        val parsed = runCatching {
+            gson.fromJson<List<Long>>(raw, object : TypeToken<List<Long>>() {}.type)
+        }.getOrNull() ?: return emptyList()
+        return parsed.distinct().sorted()
+    }
+
+    private fun normalizedStreakDays(obj: JsonObject): List<String> {
+        val dayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        return normalizedIntSet(obj, "completed_dates_json")
+            .map { ts -> runCatching { dayFmt.format(Date(ts)) }.getOrDefault(ts.toString()) }
+            .distinct()
+            .sorted()
+    }
+
+    private fun normalizedSubtasks(obj: JsonObject): List<Triple<Int, String, Boolean>> {
+        val arr = obj.get("subtasks")?.takeIf { it.isJsonArray }?.asJsonArray ?: return emptyList()
+        return arr.mapIndexedNotNull { idx, el ->
+            if (!el.isJsonObject) return@mapIndexedNotNull null
+            val sObj = el.asJsonObject
+            val sName = sObj.getStringOrNull("name")?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapIndexedNotNull null
+            val done = sObj.getBooleanOrFalse("is_completed")
+            val order = sObj.getIntOrDefault("order_index", idx)
+            Triple(order, sName, done)
+        }.sortedWith(compareBy<Triple<Int, String, Boolean>>({ it.first }, { it.second }, { it.third }))
+    }
+
     private fun JsonObject.getStringOrNull(key: String): String? {
         val el = get(key) ?: return null
         return if (el.isJsonNull) null else el.asString

@@ -42,9 +42,14 @@ class TaskRepository(private val taskDao: TaskDao) {
 
     suspend fun update(task: Task) {
         val now = System.currentTimeMillis()
+        val resolvedSyncId = task.syncId.ifBlank { UUID.randomUUID().toString() }
+        val latestRev = taskDao.getTaskBySyncId(resolvedSyncId)?.baseRevision
+            ?: taskDao.getTaskById(task.id)?.baseRevision
+            ?: 0L
         val prepared = task.copy(
-            syncId = task.syncId.ifBlank { UUID.randomUUID().toString() },
+            syncId = resolvedSyncId,
             updatedAt = now,
+            baseRevision = maxOf(task.baseRevision, latestRev),
             isDirty = true
         )
         taskDao.update(prepared)

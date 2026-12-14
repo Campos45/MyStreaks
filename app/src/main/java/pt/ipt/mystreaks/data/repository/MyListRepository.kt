@@ -24,9 +24,14 @@ class MyListRepository(private val myListDao: MyListDao) {
 
     suspend fun update(myList: MyList) {
         val now = System.currentTimeMillis()
+        val resolvedSyncId = myList.syncId.ifBlank { UUID.randomUUID().toString() }
+        val latestRev = myListDao.getListBySyncId(resolvedSyncId)?.baseRevision
+            ?: myListDao.getListById(myList.id)?.baseRevision
+            ?: 0L
         val prepared = myList.copy(
-            syncId = myList.syncId.ifBlank { UUID.randomUUID().toString() },
+            syncId = resolvedSyncId,
             updatedAt = now,
+            baseRevision = maxOf(myList.baseRevision, latestRev),
             isDirty = true
         )
         myListDao.update(prepared)

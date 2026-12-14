@@ -84,7 +84,7 @@ interface TaskDao {
     @Query("SELECT * FROM tasks_table WHERE syncId = :syncId LIMIT 1")
     suspend fun getTaskBySyncId(syncId: String): Task?
 
-    @Query("UPDATE tasks_table SET baseRevision = :rev, isDirty = 0 WHERE syncId = :syncId AND updatedAt = :expectedUpdatedAt")
+    @Query("UPDATE tasks_table SET baseRevision = :rev, isDirty = CASE WHEN updatedAt = :expectedUpdatedAt THEN 0 ELSE isDirty END WHERE syncId = :syncId")
     suspend fun markSynced(syncId: String, rev: Long, expectedUpdatedAt: Long)
 
     @Query("UPDATE tasks_table SET baseRevision = :rev, isDirty = 1 WHERE syncId = :syncId")

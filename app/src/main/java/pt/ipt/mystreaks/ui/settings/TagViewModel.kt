@@ -34,13 +34,20 @@ class TagViewModel(application: Application) : AndroidViewModel(application) {
         val trimmedName = name.trim()
         if (trimmedName.isEmpty()) return@launch
         val now = System.currentTimeMillis()
+        val resolvedSyncId = editingTag?.syncId?.ifBlank { UUID.randomUUID().toString() }
+        val latestRev = if (resolvedSyncId != null) {
+            database.tagDao().getTagBySyncId(resolvedSyncId)?.baseRevision ?: 0L
+        } else {
+            0L
+        }
         val updatedTag = editingTag?.copy(
             name = trimmedName,
             color = color,
             type = type,
-            syncId = editingTag.syncId.ifBlank { UUID.randomUUID().toString() },
+            syncId = resolvedSyncId!!,
             updatedAt = now,
             deletedAt = null,
+            baseRevision = maxOf(editingTag.baseRevision, latestRev),
             isDirty = true
         ) ?: Tag(
             name = trimmedName,
