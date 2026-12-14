@@ -69,12 +69,10 @@ class WeekFragment : Fragment(R.layout.fragment_week) {
     private var currentWeekStart: LocalDate = LocalDate.now().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
     private var allScheduledTasks: List<Task> = emptyList()
     private var allActiveStreaks: List<Streak> = emptyList()
-    private val expandedAllDayDays = mutableSetOf<LocalDate>()
     private var lastRenderedWeekStart: LocalDate? = null
     private var lastRenderedToday: LocalDate? = null
     private var lastRenderedWeekTasks: List<Task>? = null
     private var lastRenderedStreaks: List<Streak>? = null
-    private var lastRenderedExpandedDays: Set<LocalDate>? = null
 
     private class DayColumnHolder(
         var dayDate: LocalDate,
@@ -230,12 +228,10 @@ class WeekFragment : Fragment(R.layout.fragment_week) {
             )
 
         val today = LocalDate.now()
-        val expandedSnapshot = expandedAllDayDays.toSet()
         if (lastRenderedWeekStart == currentWeekStart &&
             lastRenderedToday == today &&
             lastRenderedWeekTasks == visibleWeekTasks &&
-            lastRenderedStreaks == allActiveStreaks &&
-            lastRenderedExpandedDays == expandedSnapshot
+            lastRenderedStreaks == allActiveStreaks
         ) {
             return
         }
@@ -243,7 +239,6 @@ class WeekFragment : Fragment(R.layout.fragment_week) {
         lastRenderedToday = today
         lastRenderedWeekTasks = visibleWeekTasks
         lastRenderedStreaks = allActiveStreaks
-        lastRenderedExpandedDays = expandedSnapshot
 
         val locale = Locale.getDefault()
         val rangeFmt = DateTimeFormatter.ofPattern("dd MMM", locale)
@@ -289,42 +284,11 @@ class WeekFragment : Fragment(R.layout.fragment_week) {
             val pendingTotal = pendingUntimedTasks.size + pendingStreaks.size
 
             if (pendingTotal > 0) {
-                val isExpanded = expandedAllDayDays.contains(dayDate)
                 holder.tasksContainer.addView(
-                    createAllDayHeader(dayDate, pendingTotal, isExpanded, dp, primaryColor, primaryTextColor, bgColorNeutral)
+                    createAllDayHeader(dayDate, pendingTotal, dp, primaryColor, primaryTextColor, bgColorNeutral) {
+                        showPendingDayPopup(dayDate, today)
+                    }
                 )
-                if (isExpanded) {
-                    if (pendingStreaks.isNotEmpty()) {
-                        val streakLabel = TextView(ctx).apply {
-                            text = "Streaks (${pendingStreaks.size})"
-                            textSize = 9.5f
-                            setTypeface(null, Typeface.BOLD)
-                            setTextColor(secondaryColor)
-                            setPadding(0, (2 * dp).toInt(), 0, (2 * dp).toInt())
-                        }
-                        holder.tasksContainer.addView(streakLabel)
-                        for (streak in pendingStreaks) {
-                            holder.tasksContainer.addView(
-                                createPendingStreakPill(dayDate, today, streak, dp, primaryTextColor, bgColorNeutral, secondaryColor)
-                            )
-                        }
-                    }
-                    if (pendingUntimedTasks.isNotEmpty()) {
-                        val untimedLabel = TextView(ctx).apply {
-                            text = "Sem hora (${pendingUntimedTasks.size})"
-                            textSize = 9.5f
-                            setTypeface(null, Typeface.BOLD)
-                            setTextColor(secondaryColor)
-                            setPadding(0, (2 * dp).toInt(), 0, (2 * dp).toInt())
-                        }
-                        holder.tasksContainer.addView(untimedLabel)
-                        for (task in pendingUntimedTasks) {
-                            holder.tasksContainer.addView(
-                                createAllDayTaskCard(dayDate, task, dp, primaryColor, primaryTextColor, secondaryColor, surfaceColor)
-                            )
-                        }
-                    }
-                }
             }
 
             for (task in completedUntimedTasks) {
@@ -344,16 +308,15 @@ class WeekFragment : Fragment(R.layout.fragment_week) {
     private fun createAllDayHeader(
         dayDate: LocalDate,
         count: Int,
-        isExpanded: Boolean,
         dp: Float,
         primaryColor: Int,
         primaryTextColor: Int,
-        bgColorNeutral: Int
+        bgColorNeutral: Int,
+        onClick: () -> Unit
     ): View {
         val ctx = requireContext()
-        val arrow = if (isExpanded) "▾" else "▸"
         return TextView(ctx).apply {
-            text = "Por fazer ($count) $arrow"
+            text = "Por fazer ($count) ▾"
             textSize = 10f
             setTypeface(null, Typeface.BOLD)
             setTextColor(primaryTextColor)
@@ -368,121 +331,224 @@ class WeekFragment : Fragment(R.layout.fragment_week) {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 6 * dp
                 setColor(bgColorNeutral)
-                setStroke((1 * dp).toInt(), Color.argb(120, Color.red(primaryColor), Color.green(primaryColor), Color.blue(primaryColor)))
+                setStroke((1 * dp).toInt(), Color.argb(140, Color.red(primaryColor), Color.green(primaryColor), Color.blue(primaryColor)))
             }
-            setOnClickListener {
-                if (expandedAllDayDays.contains(dayDate)) {
-                    expandedAllDayDays.remove(dayDate)
-                } else {
-                    expandedAllDayDays.add(dayDate)
-                }
-                renderWeek()
-            }
+            setOnClickListener { onClick() }
         }
     }
 
-    private fun createAllDayTaskCard(
-        dayDate: LocalDate,
-        task: Task,
-        dp: Float,
-        primaryColor: Int,
-        primaryTextColor: Int,
-        secondaryColor: Int,
-        surfaceColor: Int
-    ): View {
+    private fun showPendingDayPopup(dayDate: LocalDate, today: LocalDate) {
         val ctx = requireContext()
-        val card = LinearLayout(ctx).apply {
+        val dp = resources.displayMetrics.density
+        val zone = ZoneId.systemDefault()
+        val dayStart = DateHelper.startOfDayMillis(dayDate)
+        val dayEnd = DateHelper.endOfDayMillis(dayDate)
+
+        val pendingUntimed = allScheduledTasks.filter { task ->
+            val eff = task.endDate ?: task.dueDate
+            task.isAllDay && !task.isCompleted && eff != null && eff in dayStart..dayEnd
+        }
+        val pendingStreaks = allActiveStreaks.filter {
+            StreakScheduleHelper.isStreakPendingOnDay(it, dayDate, today)
+        }
+
+        val primaryColor = ContextCompat.getColor(ctx, R.color.primary)
+        val surfaceColor = ContextCompat.getColor(ctx, R.color.surface)
+        val bgColor = ContextCompat.getColor(ctx, R.color.background)
+        val textPrimary = ContextCompat.getColor(ctx, R.color.text_primary)
+        val textSecondary = ContextCompat.getColor(ctx, R.color.text_secondary)
+
+        val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = (4 * dp).toInt() }
-            setPadding((5 * dp).toInt(), (5 * dp).toInt(), (5 * dp).toInt(), (5 * dp).toInt())
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = 6 * dp
-                setColor(surfaceColor)
-                setStroke((1 * dp).toInt(), Color.argb(90, Color.red(secondaryColor), Color.green(secondaryColor), Color.blue(secondaryColor)))
-            }
-            setOnClickListener { showActivityDetailsDialog(dayDate, task) }
+            setBackgroundColor(surfaceColor)
+            setPadding((18 * dp).toInt(), (14 * dp).toInt(), (18 * dp).toInt(), (14 * dp).toInt())
         }
 
-        val tvName = TextView(ctx).apply {
-            text = task.name
-            textSize = 10.5f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(if (task.isCompleted) secondaryColor else primaryTextColor)
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
-            if (task.isCompleted) {
-                paintFlags = paintFlags or Paint.STRIKE_THRU_TEXT_FLAG
-            }
+        val scroll = android.widget.ScrollView(ctx).apply {
+            addView(root)
         }
 
-        val btnAssignTime = TextView(ctx).apply {
-            text = "🕒 Associar hora"
-            textSize = 9.5f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(primaryColor)
-            setPadding(0, (3 * dp).toInt(), 0, 0)
-            setOnClickListener {
-                showAddOrEditWeekActivityDialog(dayDate, task, forceTimed = true)
-            }
-        }
+        lateinit var dialog: androidx.appcompat.app.AlertDialog
 
-        card.addView(tvName)
-        if (!task.isCompleted) {
-            card.addView(btnAssignTime)
-        }
-        return card
-    }
-
-    private fun createPendingStreakPill(
-        dayDate: LocalDate,
-        today: LocalDate,
-        streak: Streak,
-        dp: Float,
-        primaryTextColor: Int,
-        bgColorNeutral: Int,
-        secondaryColor: Int
-    ): View {
-        val ctx = requireContext()
-        return TextView(ctx).apply {
-            text = "🔥 ${streak.name}"
-            textSize = 10f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(primaryTextColor)
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
-            setPadding((5 * dp).toInt(), (4 * dp).toInt(), (5 * dp).toInt(), (4 * dp).toInt())
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = (4 * dp).toInt() }
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = 6 * dp
-                setColor(bgColorNeutral)
-                setStroke((1 * dp).toInt(), Color.argb(120, Color.red(secondaryColor), Color.green(secondaryColor), Color.blue(secondaryColor)))
+        if (pendingStreaks.isNotEmpty()) {
+            val header = TextView(ctx).apply {
+                text = "🔥 Streaks por fazer (${pendingStreaks.size})"
+                textSize = 13f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(primaryColor)
+                setPadding(0, 0, 0, (8 * dp).toInt())
             }
-            setOnClickListener {
-                if (dayDate == today) {
-                    val zone = ZoneId.systemDefault()
-                    val todayMidnight = today.atStartOfDay(zone).toInstant().toEpochMilli()
-                    val updatedDates = streak.completedDates.toMutableList()
-                    if (!updatedDates.contains(todayMidnight)) {
-                        updatedDates.add(todayMidnight)
+            root.addView(header)
+
+            for (streak in pendingStreaks) {
+                val card = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding((12 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = (8 * dp).toInt() }
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = 10 * dp
+                        setColor(bgColor)
+                        setStroke((1 * dp).toInt(), Color.argb(90, Color.red(primaryColor), Color.green(primaryColor), Color.blue(primaryColor)))
                     }
-                    val updated = streak.copy(completedDates = updatedDates).withSyncedDynamicState()
-                    streakViewModel.update(updated)
-                    logViewModel.registrarAcao("STREAK_CONCLUIDA", "Atividade '${streak.name}' concluída (${updated.count}).")
-                    StreakWidgetProvider.triggerUpdate(ctx)
-                    Toast.makeText(ctx, "🔥 '${streak.name}' concluída!", Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(ctx, "Podes concluir '${streak.name}' no próprio dia (${today.format(DATE_FMT)}).", Toast.LENGTH_SHORT).show()
                 }
+
+                val textCol = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                val tvName = TextView(ctx).apply {
+                    text = streak.name
+                    textSize = 14f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(textPrimary)
+                }
+                val period = when (streak.type) {
+                    "S" -> "Semanal"
+                    "M" -> "Mensal"
+                    else -> "Diária"
+                }
+                val tvMeta = TextView(ctx).apply {
+                    text = "$period • 🔥 ${streak.count}"
+                    textSize = 12f
+                    setTextColor(textSecondary)
+                }
+                textCol.addView(tvName)
+                textCol.addView(tvMeta)
+                card.addView(textCol)
+
+                if (dayDate == today) {
+                    val btnDone = com.google.android.material.button.MaterialButton(ctx).apply {
+                        text = "Concluir"
+                        textSize = 12f
+                        setTextColor(Color.WHITE)
+                        setBackgroundColor(Color.parseColor("#16A34A"))
+                        setOnClickListener {
+                            val todayMidnight = today.atStartOfDay(zone).toInstant().toEpochMilli()
+                            val updatedDates = streak.completedDates.toMutableList()
+                            if (!updatedDates.contains(todayMidnight)) {
+                                updatedDates.add(todayMidnight)
+                            }
+                            val updated = streak.copy(completedDates = updatedDates).withSyncedDynamicState()
+                            streakViewModel.update(updated)
+                            logViewModel.registrarAcao("STREAK_CONCLUIDA", "Atividade '${streak.name}' concluída (${updated.count}).")
+                            StreakWidgetProvider.triggerUpdate(ctx)
+                            Toast.makeText(ctx, "🔥 '${streak.name}' concluída!", Toast.LENGTH_SHORT).show()
+                            dialog.dismiss()
+                        }
+                    }
+                    card.addView(btnDone)
+                }
+                root.addView(card)
             }
         }
+
+        if (pendingUntimed.isNotEmpty()) {
+            val header = TextView(ctx).apply {
+                text = "🕒 Tarefas sem hora marcada (${pendingUntimed.size})"
+                textSize = 13f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(primaryColor)
+                setPadding(0, if (pendingStreaks.isNotEmpty()) (8 * dp).toInt() else 0, 0, (8 * dp).toInt())
+            }
+            root.addView(header)
+
+            for (task in pendingUntimed) {
+                val card = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding((12 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = (8 * dp).toInt() }
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = 10 * dp
+                        setColor(bgColor)
+                        setStroke((1 * dp).toInt(), Color.argb(90, Color.red(textSecondary), Color.green(textSecondary), Color.blue(textSecondary)))
+                    }
+                }
+
+                val tvName = TextView(ctx).apply {
+                    text = task.name
+                    textSize = 14f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(textPrimary)
+                }
+                card.addView(tvName)
+
+                if (!task.notes.isNullOrBlank()) {
+                    val tvNotes = TextView(ctx).apply {
+                        text = task.notes
+                        textSize = 12f
+                        setTextColor(textSecondary)
+                        setPadding(0, (2 * dp).toInt(), 0, 0)
+                    }
+                    card.addView(tvNotes)
+                }
+
+                val actions = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.END
+                    setPadding(0, (6 * dp).toInt(), 0, 0)
+                }
+                val btnTime = com.google.android.material.button.MaterialButton(
+                    ctx,
+                    null,
+                    com.google.android.material.R.attr.materialButtonOutlinedStyle
+                ).apply {
+                    text = "🕒 Associar hora"
+                    textSize = 11.5f
+                    setTextColor(primaryColor)
+                    setOnClickListener {
+                        dialog.dismiss()
+                        showAddOrEditWeekActivityDialog(dayDate, task, forceTimed = true)
+                    }
+                }
+                val btnDetails = com.google.android.material.button.MaterialButton(
+                    ctx,
+                    null,
+                    com.google.android.material.R.attr.materialButtonOutlinedStyle
+                ).apply {
+                    text = "Abrir"
+                    textSize = 11.5f
+                    setTextColor(textPrimary)
+                    setOnClickListener {
+                        dialog.dismiss()
+                        showActivityDetailsDialog(dayDate, task)
+                    }
+                }
+                actions.addView(btnTime)
+                actions.addView(btnDetails)
+                card.addView(actions)
+                root.addView(card)
+            }
+        }
+
+        if (pendingStreaks.isEmpty() && pendingUntimed.isEmpty()) {
+            val empty = TextView(ctx).apply {
+                text = "Tudo concluído neste dia!"
+                textSize = 14f
+                setTextColor(textSecondary)
+                gravity = Gravity.CENTER
+                setPadding(0, (16 * dp).toInt(), 0, (16 * dp).toInt())
+            }
+            root.addView(empty)
+        }
+
+        val dayTitle = dayDate.format(DateTimeFormatter.ofPattern("EEEE, dd/MM/yyyy", Locale.getDefault()))
+            .replaceFirstChar { it.titlecase(Locale.getDefault()) }
+
+        dialog = MaterialAlertDialogBuilder(ctx)
+            .setTitle("Por fazer — $dayTitle")
+            .setView(scroll)
+            .setNegativeButton(R.string.cancel, null)
+            .create()
+        dialog.show()
     }
 
     private fun createActivityCard(

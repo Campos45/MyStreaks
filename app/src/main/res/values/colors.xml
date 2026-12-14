@@ -1,26 +1,26 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="primary">#FF6D00</color>
-    <color name="primary_variant">#E65100</color>
-    <color name="background">#F5F7FA</color>
+    <color name="primary">#EA580C</color>
+    <color name="primary_variant">#C2410C</color>
+    <color name="background">#F5EFE6</color>
     <color name="surface">#FFFFFF</color>
-    <color name="text_primary">#2D3748</color>
-    <color name="text_secondary">#718096</color>
+    <color name="text_primary">#18181B</color>
+    <color name="text_secondary">#52525B</color>
 
-    <color name="badge_daily">#EBF8FF</color>
-    <color name="badge_daily_text">#2B6CB0</color>
-    <color name="badge_weekly">#FAF5FF</color>
-    <color name="badge_weekly_text">#6B46C1</color>
-    <color name="badge_monthly">#F0FFF4</color>
-    <color name="badge_monthly_text">#2F855A</color>
+    <color name="badge_daily">#FEF3C7</color>
+    <color name="badge_daily_text">#854D0E</color>
+    <color name="badge_weekly">#FFEDD5</color>
+    <color name="badge_weekly_text">#9A3412</color>
+    <color name="badge_monthly">#E4E4E7</color>
+    <color name="badge_monthly_text">#27272A</color>
 
-    <color name="orange">#E18D11</color>
-    <color name="purple_500">#8B16B6</color>
+    <color name="orange">#EA580C</color>
+    <color name="purple_500">#CA8A04</color>
 
     <color name="black">#000000</color>
     <color name="white">#FFFFFF</color>
 
-    <color name="medal_unlocked_bg">#FFF8E1</color>
+    <color name="medal_unlocked_bg">#FEF3C7</color>
     <color name="medal_locked_bg">#FFFFFF</color>
-    <color name="calendar_day_text">#333333</color>
+    <color name="calendar_day_text">#18181B</color>
 </resources>
