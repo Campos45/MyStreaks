@@ -90,6 +90,14 @@ class MainActivity : AppCompatActivity() {
 
         // Agendar sincronização E2EE periódica (se autenticado e desbloqueado)
         syncManager = SyncManager(this)
+        SyncManager.registerAppContext(this)
+        SyncManager.setSafetyBrakeListener {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed && !initialPreviewOpen) {
+                    openSyncPreviewPrompt()
+                }
+            }
+        }
         realtimeSyncClient = RealtimeSyncClient(syncManager) {
             runOnUiThread {
                 if (!isFinishing && !isDestroyed && !initialPreviewOpen) {
@@ -97,7 +105,6 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        SyncManager.registerAppContext(this)
 
         val wantsPreviewFromNotif = intent?.getBooleanExtra(EXTRA_SHOW_SYNC_PREVIEW, false) == true
         if (!syncManager.store.isAuthenticated() && !syncManager.store.isOfflineModeChosen()) {
@@ -209,7 +216,18 @@ class MainActivity : AppCompatActivity() {
         ) {
             lifecycleScope.launch(Dispatchers.IO) {
                 try {
-                    syncManager.syncNow(isBackground = true)
+                    val res = syncManager.syncNow(isBackground = true)
+                    if (res.conflictsCreated > 0) {
+                        withContext(Dispatchers.Main) {
+                            if (!isFinishing && !isDestroyed) {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "${res.conflictsCreated} conflito(s) detetado(s) — revê em Definições > Conflitos.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    }
                 } catch (_: SyncSafetyBrakeException) {
                     withContext(Dispatchers.Main) {
                         if (!isFinishing && !isDestroyed && !initialPreviewOpen) {
@@ -225,6 +243,11 @@ class MainActivity : AppCompatActivity() {
     override fun onStop() {
         super.onStop()
         realtimeSyncClient.stop()
+    }
+
+    override fun onDestroy() {
+        SyncManager.setSafetyBrakeListener(null)
+        super.onDestroy()
     }
 
     fun launchWelcomeLogin() {
@@ -258,8 +281,21 @@ class MainActivity : AppCompatActivity() {
                 val preview = runCatching {
                     withContext(Dispatchers.IO) { syncManager.previewSync() }
                 }.getOrNull() ?: return@launch
-                if (!isFinishing && !isDestroyed && (preview.hasPendingChanges() || syncManager.store.isAutoSyncPaused())) {
-                    openSyncPreviewPrompt()
+                if (!isFinishing && !isDestroyed) {
+                    if (preview.requiresExplicitRiskConfirmation() || syncManager.store.isAutoSyncPaused()) {
+                        openSyncPreviewPrompt()
+                    } else if (preview.hasPendingChanges()) {
+                        val res = runCatching {
+                            withContext(Dispatchers.IO) { syncManager.syncNow(isBackground = true) }
+                        }.getOrNull()
+                        if (res != null && res.conflictsCreated > 0 && !isFinishing && !isDestroyed) {
+                            Toast.makeText(
+                                this@MainActivity,
+                                "${res.conflictsCreated} conflito(s) detetado(s) — revê em Definições > Conflitos.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
                 }
             } finally {
                 startupPreviewPending = false

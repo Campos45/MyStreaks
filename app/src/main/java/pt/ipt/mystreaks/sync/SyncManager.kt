@@ -13,6 +13,12 @@ import androidx.work.WorkManager
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import pt.ipt.mystreaks.data.AppDatabase
@@ -56,11 +62,17 @@ class ServerTlsException(
     cause
 )
 
+class AuthSessionExpiredException(message: String) : IllegalStateException(message)
+
 class SyncManager(private val context: Context) {
 
     private val appContext = context.applicationContext
     private val db = AppDatabase.getDatabase(appContext)
     val store = SyncVaultStore(appContext)
+
+    init {
+        registeredAppContext = appContext
+    }
 
     fun normalizeServerUrl(raw: String): String = Companion.normalizeServerUrl(raw)
 
@@ -1282,10 +1294,13 @@ class SyncManager(private val context: Context) {
 
     private suspend fun refreshAccessToken(api: SyncApiService): String = refreshMutex.withLock {
         val refreshToken = store.getRefreshToken()
-            ?: throw IllegalStateException("Sessão expirada — entra novamente com Google.")
+            ?: throw AuthSessionExpiredException("Sessão expirada — entra novamente com Google.")
         val resp = api.refresh(RefreshRequest(refreshToken))
+        if (resp.code() == 401 || resp.code() == 403) {
+            throw AuthSessionExpiredException("Sessão expirada — entra novamente com Google.")
+        }
         if (!resp.isSuccessful || resp.body() == null) {
-            throw IllegalStateException("Sessão expirada — entra novamente com Google.")
+            throw IllegalStateException("Falha temporária ao renovar sessão (${resp.code()}).")
         }
         val auth = resp.body()!!
         store.saveAuthSession(auth.accessToken, auth.refreshToken, auth.email)
@@ -1298,11 +1313,19 @@ class SyncManager(private val context: Context) {
         private const val DEBOUNCED_SYNC_WORK = "MyStreaksE2eeDebouncedSync"
         private val syncMutex = Mutex()
         private val refreshMutex = Mutex()
+        private val debounceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private var debounceSyncJob: Job? = null
+        @Volatile
+        private var safetyBrakeListener: ((SyncSafetyBrakeException) -> Unit)? = null
         @Volatile
         private var registeredAppContext: Context? = null
 
         fun registerAppContext(context: Context) {
             registeredAppContext = context.applicationContext
+        }
+
+        fun setSafetyBrakeListener(listener: ((SyncSafetyBrakeException) -> Unit)?) {
+            safetyBrakeListener = listener
         }
 
         fun notifyLocalMutation() {
@@ -1346,11 +1369,7 @@ class SyncManager(private val context: Context) {
             )
         }
 
-        fun scheduleDebouncedSync(context: Context) {
-            val store = SyncVaultStore(context)
-            if (!store.isAuthenticated() || !store.isVaultUnlocked() || store.getServerUrl().isBlank()) {
-                return
-            }
+        private fun enqueueWorkManagerDebouncedFallback(appContext: Context) {
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .build()
@@ -1358,11 +1377,37 @@ class SyncManager(private val context: Context) {
                 .setConstraints(constraints)
                 .setInitialDelay(1, TimeUnit.SECONDS)
                 .build()
-            WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
+            WorkManager.getInstance(appContext).enqueueUniqueWork(
                 DEBOUNCED_SYNC_WORK,
                 ExistingWorkPolicy.REPLACE,
                 req
             )
+        }
+
+        fun scheduleDebouncedSync(context: Context) {
+            val appCtx = context.applicationContext
+            registeredAppContext = appCtx
+            val store = SyncVaultStore(appCtx)
+            if (!store.isAuthenticated() ||
+                !store.isVaultUnlocked() ||
+                store.getServerUrl().isBlank() ||
+                store.isAutoSyncPaused()
+            ) {
+                return
+            }
+            debounceSyncJob?.cancel()
+            debounceSyncJob = debounceScope.launch {
+                delay(450L)
+                try {
+                    SyncManager(appCtx).syncNow(isBackground = true)
+                    WorkManager.getInstance(appCtx).cancelUniqueWork(DEBOUNCED_SYNC_WORK)
+                } catch (brake: SyncSafetyBrakeException) {
+                    store.setAutoSyncPaused(true)
+                    safetyBrakeListener?.invoke(brake)
+                } catch (_: Exception) {
+                    enqueueWorkManagerDebouncedFallback(appCtx)
+                }
+            }
         }
 
         fun normalizeServerUrl(raw: String): String {

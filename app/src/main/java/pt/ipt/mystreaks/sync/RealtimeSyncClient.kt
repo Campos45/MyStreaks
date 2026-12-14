@@ -36,20 +36,32 @@ class RealtimeSyncClient(
             var consecutiveAuthFailures = 0
             while (isActive) {
                 if (!syncManager.store.isAuthenticated() || !syncManager.store.isVaultUnlocked()) {
-                    delay(4_000L)
+                    delay(2_000L)
                     backoffMs = 2_000L
                     consecutiveAuthFailures = 0
                     continue
                 }
-                val creds = runCatching { syncManager.ensureFreshAccessToken(false) }.getOrNull()
-                if (creds == null) {
+                val creds = try {
+                    syncManager.ensureFreshAccessToken(false)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: AuthSessionExpiredException) {
                     consecutiveAuthFailures++
                     if (consecutiveAuthFailures >= 3) {
-                        // Refresh token revoked/expired: stop spamming the server until user re-authenticates
+                        // Confirmed refresh token revocation/expiry: stop until re-auth
                         break
                     }
                     delay(backoffMs)
                     backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
+                    continue
+                } catch (_: Exception) {
+                    // Transient network/Tailscale outage: keep retrying without killing SSE listener
+                    delay(backoffMs)
+                    backoffMs = (backoffMs * 2).coerceAtMost(15_000L)
+                    continue
+                }
+                if (creds == null) {
+                    delay(2_000L)
                     continue
                 }
                 val (baseUrl, token) = creds
@@ -63,7 +75,17 @@ class RealtimeSyncClient(
                     client.newCall(req).execute().use { resp ->
                         when {
                             resp.code == 401 -> {
-                                val refreshed = runCatching { syncManager.ensureFreshAccessToken(true) }.getOrNull()
+                                val refreshed = try {
+                                    syncManager.ensureFreshAccessToken(true)
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (_: AuthSessionExpiredException) {
+                                    null
+                                } catch (_: Exception) {
+                                    delay(backoffMs)
+                                    backoffMs = (backoffMs * 2).coerceAtMost(15_000L)
+                                    return@use
+                                }
                                 if (refreshed == null) {
                                     consecutiveAuthFailures++
                                     if (consecutiveAuthFailures >= 3) {
@@ -73,12 +95,20 @@ class RealtimeSyncClient(
                                     backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
                                 } else {
                                     consecutiveAuthFailures = 0
-                                    delay(1_000L)
+                                    delay(500L)
                                 }
                             }
                             resp.isSuccessful -> {
                                 backoffMs = 2_000L
                                 consecutiveAuthFailures = 0
+                                if (!syncManager.store.isAutoSyncPaused()) {
+                                    try {
+                                        syncManager.syncNow(isBackground = true)
+                                    } catch (brake: SyncSafetyBrakeException) {
+                                        onSafetyBrake?.invoke(brake)
+                                    } catch (_: Exception) {
+                                    }
+                                }
                                 val stream = resp.body?.byteStream() ?: return@use
                                 BufferedReader(InputStreamReader(stream)).use { reader ->
                                     while (isActive) {

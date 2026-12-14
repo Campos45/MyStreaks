@@ -121,6 +121,29 @@ class SyncPreviewAnalyzerTest {
     }
 
     @Test
+    fun dirtyConflictWithOlderRemoteTimestampDoesNotTriggerSafetyBrake() {
+        val summary = SyncSummaryResponse(latestRevision = 4L, activeRecords = 1L)
+        val candidates = listOf(
+            RemotePreviewCandidate(
+                entityType = "streak",
+                syncId = "s-conflict",
+                entityJson = """{"name":"Ler","type":"D","completed_dates_json":"[1000]"}""",
+                revision = 4L,
+                updatedAt = 100_000L,
+                deletedAt = null,
+                localUpdatedAt = 500_000L,
+                localDeletedAt = null,
+                localIsDirty = true
+            )
+        )
+        val preview = SyncPreviewAnalyzer.analyze(summary, 2L, 1, emptyList(), candidates)
+        assertEquals(1, preview.conflictCount)
+        assertEquals(0, preview.remoteOlderCount)
+        assertFalse(preview.requiresExplicitRiskConfirmation())
+        assertEquals(1, preview.riskWarnings.size)
+    }
+
+    @Test
     fun requestDtosPreserveSafetyDefaults() {
         val localReq = LocalAuthRequest("martim", "secret123", "Pixel")
         assertEquals("martim", localReq.username)

@@ -171,7 +171,9 @@ object SyncPreviewAnalyzer {
                 )
             } else {
                 val localUa = item.localUpdatedAt!!
-                val isOlder = item.localDeletedAt == null && item.updatedAt + 60_000L < localUa
+                val isOlder = item.localDeletedAt == null &&
+                    !item.localIsDirty &&
+                    item.updatedAt + 60_000L < localUa
                 if (isOlder) remoteOlderCount++
 
                 val action = when {

@@ -53,6 +53,7 @@ class StreakWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 }
             }
             if (anyBroken) {
+                SyncManager.registerAppContext(applicationContext)
                 SyncManager.notifyLocalMutation()
             }
         }
