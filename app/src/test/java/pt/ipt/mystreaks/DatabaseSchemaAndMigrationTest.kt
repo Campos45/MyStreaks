@@ -20,7 +20,7 @@ class DatabaseSchemaAndMigrationTest {
     }
 
     @Test
-    fun migrationsChainContiguouslyFrom1To9() {
+    fun migrationsChainContiguouslyFrom1To10() {
         val migrations = listOf(
             AppDatabase.MIGRATION_1_2,
             AppDatabase.MIGRATION_2_3,
@@ -29,13 +29,30 @@ class DatabaseSchemaAndMigrationTest {
             AppDatabase.MIGRATION_5_6,
             AppDatabase.MIGRATION_6_7,
             AppDatabase.MIGRATION_7_8,
-            AppDatabase.MIGRATION_8_9
+            AppDatabase.MIGRATION_8_9,
+            AppDatabase.MIGRATION_9_10
         )
-        assertEquals(8, migrations.size)
+        assertEquals(9, migrations.size)
         for ((idx, migration) in migrations.withIndex()) {
             assertEquals(idx + 1, migration.startVersion)
             assertEquals(idx + 2, migration.endVersion)
         }
+    }
+
+    @Test
+    fun schemaV10IncludesAllDayAndChecklistColumns() {
+        val v10Json = JsonParser.parseString(locateSchemaFile(10).readText()).asJsonObject
+        assertEquals(10, v10Json.getAsJsonObject("database").get("version").asInt)
+        val entities = v10Json.getAsJsonObject("database").getAsJsonArray("entities")
+            .associateBy { it.asJsonObject.get("tableName").asString }
+
+        val taskCols = entities.getValue("tasks_table").asJsonObject
+            .getAsJsonArray("fields").map { it.asJsonObject.get("columnName").asString }.toSet()
+        assertTrue(taskCols.contains("isAllDay"))
+
+        val listCols = entities.getValue("lists_table").asJsonObject
+            .getAsJsonArray("fields").map { it.asJsonObject.get("columnName").asString }.toSet()
+        assertTrue(listCols.contains("checklistJson"))
     }
 
     @Test

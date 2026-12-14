@@ -2,6 +2,7 @@ package pt.ipt.mystreaks.ui.lists
 
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.os.Bundle
 import android.text.Editable
@@ -9,11 +10,17 @@ import android.text.Spannable
 import android.text.SpannableString
 import android.text.TextWatcher
 import android.text.style.ForegroundColorSpan
+import android.text.style.QuoteSpan
 import android.text.style.RelativeSizeSpan
 import android.text.style.StyleSpan
 import android.text.style.UnderlineSpan
+import android.view.Gravity
 import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.ImageButton
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -31,17 +38,20 @@ import kotlinx.coroutines.withContext
 import pt.ipt.mystreaks.R
 import pt.ipt.mystreaks.data.AppDatabase
 import pt.ipt.mystreaks.data.model.AppLog
+import pt.ipt.mystreaks.data.model.ListChecklistItem
 import pt.ipt.mystreaks.data.model.MyList
 import pt.ipt.mystreaks.data.model.Tag
 import pt.ipt.mystreaks.data.repository.LogRepository
 import pt.ipt.mystreaks.data.repository.MyListRepository
 import pt.ipt.mystreaks.data.repository.TagRepository
 import pt.ipt.mystreaks.databinding.ActivityEditListBinding
+import pt.ipt.mystreaks.sync.SyncPayloadMapper
 import pt.ipt.mystreaks.ui.settings.TagDropdownAdapter
 import pt.ipt.mystreaks.utils.AppPreferences
 import pt.ipt.mystreaks.utils.EditTextUndoRedo
 import pt.ipt.mystreaks.utils.HexagonColorPickerView
 import pt.ipt.mystreaks.utils.setInfoTooltip
+import java.util.UUID
 
 class EditListActivity : AppCompatActivity() {
 
@@ -63,6 +73,9 @@ class EditListActivity : AppCompatActivity() {
     private var currentTextColor: Int? = null
     private var undoRedo: EditTextUndoRedo? = null
     private var isSavingOrClosing = false
+    private val checklistItems = mutableListOf<ListChecklistItem>()
+    private var resolvedTextColor: Int = Color.parseColor("#1A202C")
+    private var resolvedHintColor: Int = Color.parseColor("#718096")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         AppPreferences.applyDarkMode(AppPreferences.isDarkMode(this))
@@ -81,6 +94,7 @@ class EditListActivity : AppCompatActivity() {
 
         setupToolbars()
         setupFormatting()
+        setupChecklist()
         setupTagsDropdown()
         setupListeners()
         updateBgColor(currentBgColor)
@@ -162,6 +176,40 @@ class EditListActivity : AppCompatActivity() {
             applyStyleToSelection(RelativeSizeSpan(1.0f))
         }
 
+        binding.btnBulletList.setOnClickListener {
+            prefixSelectedLines(isNumbered = false)
+        }
+
+        binding.btnNumberedList.setOnClickListener {
+            prefixSelectedLines(isNumbered = true)
+        }
+
+        binding.btnQuote.setOnClickListener {
+            val primaryColor = ContextCompat.getColor(this, R.color.primary)
+            val editable = binding.etListContent.text ?: return@setOnClickListener
+            val start = binding.etListContent.selectionStart.coerceAtLeast(0)
+            val end = binding.etListContent.selectionEnd.coerceAtLeast(start)
+            val lineStart = editable.toString().lastIndexOf('\n', (start - 1).coerceAtLeast(0)).let { if (it < 0) 0 else it + 1 }
+            val lineEnd = editable.toString().indexOf('\n', end).let { if (it < 0) editable.length else it }
+            if (lineStart < lineEnd) {
+                editable.setSpan(QuoteSpan(primaryColor), lineStart, lineEnd, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+            } else {
+                editable.insert(start, "❝ ")
+            }
+        }
+
+        binding.btnDivider.setOnClickListener {
+            val editable = binding.etListContent.text ?: return@setOnClickListener
+            val pos = binding.etListContent.selectionStart.coerceIn(0, editable.length)
+            val prefix = if (pos > 0 && editable[pos - 1] != '\n') "\n" else ""
+            editable.insert(pos, "$prefix──────────\n")
+        }
+
+        binding.btnChecklistToggle.setOnClickListener {
+            binding.layoutChecklistSection.visibility = View.VISIBLE
+            binding.etNewChecklistItem.requestFocus()
+        }
+
         binding.btnClearFormat.setOnClickListener {
             isBoldActive = false
             isItalicActive = false
@@ -175,7 +223,7 @@ class EditListActivity : AppCompatActivity() {
                 if (editable != null) {
                     val spans = editable.getSpans(start, end, Object::class.java)
                     for (span in spans) {
-                        if (span is StyleSpan || span is UnderlineSpan || span is RelativeSizeSpan || span is ForegroundColorSpan) {
+                        if (span is StyleSpan || span is UnderlineSpan || span is RelativeSizeSpan || span is ForegroundColorSpan || span is QuoteSpan) {
                             editable.removeSpan(span)
                         }
                     }
@@ -226,6 +274,148 @@ class EditListActivity : AppCompatActivity() {
             val end = binding.etListContent.selectionEnd
             val editable = binding.etListContent.text
             editable?.setSpan(span, start, end, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+    }
+
+    private fun prefixSelectedLines(isNumbered: Boolean) {
+        val editable = binding.etListContent.text ?: return
+        val full = editable.toString()
+        val selStart = binding.etListContent.selectionStart.coerceIn(0, full.length)
+        val selEnd = binding.etListContent.selectionEnd.coerceIn(selStart, full.length)
+        if (full.isEmpty()) {
+            editable.insert(0, if (isNumbered) "1. " else "• ")
+            return
+        }
+        val blockStart = full.lastIndexOf('\n', (selStart - 1).coerceAtLeast(0)).let { if (it < 0) 0 else it + 1 }
+        val blockEnd = full.indexOf('\n', selEnd).let { if (it < 0) full.length else it }
+        val lines = full.substring(blockStart, blockEnd).split('\n')
+        val replaced = lines.mapIndexed { idx, line ->
+            val clean = line.trimStart()
+            if (!isNumbered && clean.startsWith("• ")) {
+                line
+            } else if (isNumbered && clean.matches(Regex("^\\d+\\.\\s.*"))) {
+                line
+            } else {
+                val prefix = if (isNumbered) "${idx + 1}. " else "• "
+                prefix + line
+            }
+        }.joinToString("\n")
+        editable.replace(blockStart, blockEnd, replaced)
+    }
+
+    private fun setupChecklist() {
+        fun addNewChecklistItem() {
+            val text = binding.etNewChecklistItem.text.toString().trim()
+            if (text.isBlank()) return
+            checklistItems.add(
+                ListChecklistItem(
+                    syncId = UUID.randomUUID().toString(),
+                    text = text,
+                    isChecked = false,
+                    orderIndex = checklistItems.size
+                )
+            )
+            binding.etNewChecklistItem.setText("")
+            binding.layoutChecklistSection.visibility = View.VISIBLE
+            renderChecklistItems()
+        }
+
+        binding.btnAddChecklistItem.setOnClickListener { addNewChecklistItem() }
+        binding.etNewChecklistItem.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                addNewChecklistItem()
+                true
+            } else false
+        }
+        binding.btnClearCheckedChecklist.setOnClickListener {
+            checklistItems.removeAll { it.isChecked }
+            renderChecklistItems()
+        }
+    }
+
+    private fun renderChecklistItems() {
+        val container = binding.layoutChecklistItems
+        container.removeAllViews()
+        binding.layoutChecklistSection.visibility = if (checklistItems.isNotEmpty() || binding.layoutChecklistSection.visibility == View.VISIBLE) {
+            View.VISIBLE
+        } else {
+            View.GONE
+        }
+
+        val dp = resources.displayMetrics.density
+        checklistItems.forEachIndexed { idx, item ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, (4 * dp).toInt(), 0, (4 * dp).toInt())
+            }
+
+            lateinit var etText: EditText
+            val cb = CheckBox(this).apply {
+                isChecked = item.isChecked
+                buttonTintList = ColorStateList.valueOf(ContextCompat.getColor(this@EditListActivity, R.color.primary))
+                setOnCheckedChangeListener { _, checked ->
+                    checklistItems[idx] = checklistItems[idx].copy(isChecked = checked)
+                    etText.setTextColor(if (checked) resolvedHintColor else resolvedTextColor)
+                    etText.paintFlags = if (checked) {
+                        etText.paintFlags or Paint.STRIKE_THRU_TEXT_FLAG
+                    } else {
+                        etText.paintFlags and Paint.STRIKE_THRU_TEXT_FLAG.inv()
+                    }
+                }
+            }
+
+            etText = EditText(this).apply {
+                setText(item.text)
+                background = null
+                textSize = 15f
+                setTextColor(if (item.isChecked) resolvedHintColor else resolvedTextColor)
+                setHintTextColor(resolvedHintColor)
+                if (item.isChecked) {
+                    paintFlags = paintFlags or Paint.STRIKE_THRU_TEXT_FLAG
+                }
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                addTextChangedListener(object : TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                    override fun afterTextChanged(s: Editable?) {
+                        checklistItems[idx] = checklistItems[idx].copy(text = s?.toString() ?: "")
+                    }
+                })
+            }
+
+            val btnUp = TextView(this).apply {
+                text = "↑"
+                textSize = 15f
+                setTextColor(resolvedHintColor)
+                setPadding((8 * dp).toInt(), (4 * dp).toInt(), (6 * dp).toInt(), (4 * dp).toInt())
+                visibility = if (idx > 0) View.VISIBLE else View.INVISIBLE
+                setOnClickListener {
+                    if (idx > 0) {
+                        val prev = checklistItems[idx - 1]
+                        checklistItems[idx - 1] = checklistItems[idx]
+                        checklistItems[idx] = prev
+                        renderChecklistItems()
+                    }
+                }
+            }
+
+            val btnRemove = TextView(this).apply {
+                text = "✕"
+                textSize = 14f
+                setTextColor(Color.parseColor("#EF4444"))
+                setPadding((8 * dp).toInt(), (4 * dp).toInt(), (4 * dp).toInt(), (4 * dp).toInt())
+                setOnClickListener {
+                    checklistItems.removeAt(idx)
+                    renderChecklistItems()
+                }
+            }
+
+            row.addView(cb)
+            row.addView(etText)
+            row.addView(btnUp)
+            row.addView(btnRemove)
+            container.addView(row)
         }
     }
 
@@ -319,6 +509,8 @@ class EditListActivity : AppCompatActivity() {
             val isDarkBg = ColorUtils.calculateLuminance(colorInt) < 0.5
             val textColor = if (isDarkBg) Color.WHITE else Color.parseColor("#1A202C")
             val hintColor = if (isDarkBg) Color.parseColor("#CBD5E0") else Color.parseColor("#718096")
+            resolvedTextColor = textColor
+            resolvedHintColor = hintColor
 
             binding.etListName.setTextColor(textColor)
             binding.etListName.setHintTextColor(hintColor)
@@ -326,6 +518,10 @@ class EditListActivity : AppCompatActivity() {
             binding.etListContent.setHintTextColor(hintColor)
             binding.etTag.setTextColor(textColor)
             binding.etTag.setHintTextColor(hintColor)
+            binding.tvChecklistHeader.setTextColor(textColor)
+            binding.etNewChecklistItem.setTextColor(textColor)
+            binding.etNewChecklistItem.setHintTextColor(hintColor)
+            renderChecklistItems()
         } catch (e: Exception) {
             // Ignore color parse error
         }
@@ -425,6 +621,9 @@ class EditListActivity : AppCompatActivity() {
                         isPinned = list.isPinned
                         isArchived = list.isArchived
                         currentBgColor = list.backgroundColor ?: "#FFFFFF"
+                        checklistItems.clear()
+                        checklistItems.addAll(SyncPayloadMapper.parseListChecklist(list.checklistJson))
+                        binding.layoutChecklistSection.visibility = if (checklistItems.isNotEmpty()) View.VISIBLE else View.GONE
                         updatePinUI()
                         updateArchiveUI()
                         updateBgColor(currentBgColor)
@@ -442,8 +641,15 @@ class EditListActivity : AppCompatActivity() {
         val finalTag = tagText.ifEmpty { null }
         val contentEditable = binding.etListContent.text ?: SpannableString("")
         val htmlContent = HtmlCompat.toHtml(contentEditable, HtmlCompat.TO_HTML_PARAGRAPH_LINES_CONSECUTIVE)
+        val cleanedChecklist = checklistItems
+            .mapNotNull { item ->
+                val trimmed = item.text.trim()
+                if (trimmed.isEmpty()) null else item.copy(text = trimmed)
+            }
+            .mapIndexed { index, item -> item.copy(orderIndex = index) }
+        val finalChecklistJson = SyncPayloadMapper.serializeListChecklist(cleanedChecklist)
 
-        if (name.isBlank() && contentEditable.isBlank()) {
+        if (name.isBlank() && contentEditable.isBlank() && cleanedChecklist.isEmpty()) {
             finish()
             return
         }
@@ -470,7 +676,8 @@ class EditListActivity : AppCompatActivity() {
                             tag = finalTag,
                             backgroundColor = currentBgColor,
                             isPinned = isPinned,
-                            isArchived = isArchived
+                            isArchived = isArchived,
+                            checklistJson = finalChecklistJson
                         )
                     )
                     logRepository.insertLog(AppLog(type = "LISTA", message = "Atualizou a nota '$finalName'"))
@@ -482,7 +689,8 @@ class EditListActivity : AppCompatActivity() {
                             tag = finalTag,
                             backgroundColor = currentBgColor,
                             isPinned = isPinned,
-                            isArchived = isArchived
+                            isArchived = isArchived,
+                            checklistJson = finalChecklistJson
                         )
                     )
                     logRepository.insertLog(AppLog(type = "LISTA_NOVA", message = "Criou a nota '$finalName'"))

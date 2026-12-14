@@ -54,6 +54,7 @@
         android:layout_height="wrap_content"
         android:text="Escolhe uma Cor:"
         android:textSize="14sp"
+        android:textColor="@color/text_secondary"
         android:layout_marginBottom="12dp"/>
 
     <LinearLayout
@@ -68,15 +69,16 @@
             android:layout_width="40dp"
             android:layout_height="40dp"
             app:cardCornerRadius="20dp"
-            app:cardBackgroundColor="#E0E0E0"
-            app:strokeWidth="0dp">
+            app:cardBackgroundColor="@color/background"
+            app:strokeColor="?attr/colorOutline"
+            app:strokeWidth="1dp">
 
             <ImageView
                 android:layout_width="20dp"
                 android:layout_height="20dp"
                 android:layout_gravity="center"
                 android:src="@android:drawable/ic_menu_edit"
-                app:tint="#757575"/>
+                app:tint="@color/text_primary"/>
         </com.google.android.material.card.MaterialCardView>
 
         <Space android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"/>

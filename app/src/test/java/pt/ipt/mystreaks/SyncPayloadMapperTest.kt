@@ -7,6 +7,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import pt.ipt.mystreaks.data.model.DiaryEntry
+import pt.ipt.mystreaks.data.model.ListChecklistItem
 import pt.ipt.mystreaks.data.model.MyList
 import pt.ipt.mystreaks.data.model.Streak
 import pt.ipt.mystreaks.data.model.StreakRecord
@@ -296,6 +297,93 @@ class SyncPayloadMapperTest {
                 taskA,
                 null,
                 taskB.replace("\"is_completed\":true", "\"is_completed\":false"),
+                null
+            )
+        )
+    }
+
+    @Test
+    fun allDayTasksAndListChecklists_roundtripAndCompareSemantically() {
+        val allDayTask = Task(
+            name = "Rever apontamentos",
+            dueDate = 1_750_000_000_000L,
+            endDate = null,
+            isAllDay = true,
+            reminderMinutesBefore = null,
+            syncId = "task-all-day"
+        )
+        val jsonLocal = SyncPayloadMapper.taskToJson(allDayTask)
+        val roundtripped = SyncPayloadMapper.taskFromJson(
+            syncId = "task-all-day",
+            json = jsonLocal,
+            revision = 1L,
+            updatedAt = 1_750_000_000_000L,
+            deletedAt = null,
+            existing = null
+        )
+        assertTrue(roundtripped.isAllDay)
+        assertNull(roundtripped.endDate)
+
+        // All-day task should treat reminder_minutes_before differences as semantically equal
+        val jsonRemoteDifferentReminder = jsonLocal.replace(
+            "\"reminder_minutes_before\":null",
+            "\"reminder_minutes_before\":15"
+        )
+        assertTrue(
+            SyncPayloadMapper.areEntitiesSemanticallyEqual(
+                "task",
+                jsonLocal,
+                null,
+                jsonRemoteDifferentReminder,
+                null
+            )
+        )
+        assertFalse(
+            SyncPayloadMapper.areEntitiesSemanticallyEqual(
+                "task",
+                jsonLocal,
+                null,
+                jsonLocal.replace("\"is_all_day\":true", "\"is_all_day\":false"),
+                null
+            )
+        )
+
+        val checklist = listOf(
+            ListChecklistItem(syncId = "i-1", text = "Comprar leite", isChecked = false, orderIndex = 0),
+            ListChecklistItem(syncId = "i-2", text = "Pão", isChecked = true, orderIndex = 1)
+        )
+        val myList = MyList(
+            name = "Supermercado",
+            content = "<p>Notas</p>",
+            checklistJson = SyncPayloadMapper.serializeListChecklist(checklist),
+            syncId = "list-cl-1"
+        )
+        val listJson = SyncPayloadMapper.listToJson(myList)
+        val parsedList = SyncPayloadMapper.listFromJson(
+            syncId = "list-cl-1",
+            json = listJson,
+            revision = 1L,
+            updatedAt = 1_750_000_000_000L,
+            deletedAt = null,
+            existing = null
+        )
+        val parsedChecklist = SyncPayloadMapper.parseListChecklist(parsedList.checklistJson)
+        assertEquals(2, parsedChecklist.size)
+        assertEquals("Comprar leite", parsedChecklist[0].text)
+        assertFalse(parsedChecklist[0].isChecked)
+        assertEquals("Pão", parsedChecklist[1].text)
+        assertTrue(parsedChecklist[1].isChecked)
+
+        val toggledChecklistJson = SyncPayloadMapper.serializeListChecklist(
+            listOf(checklist[0].copy(isChecked = true), checklist[1])
+        )
+        val otherListJson = SyncPayloadMapper.listToJson(myList.copy(checklistJson = toggledChecklistJson))
+        assertFalse(
+            SyncPayloadMapper.areEntitiesSemanticallyEqual(
+                "list",
+                listJson,
+                null,
+                otherListJson,
                 null
             )
         )

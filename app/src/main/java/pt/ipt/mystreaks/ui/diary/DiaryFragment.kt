@@ -1,8 +1,13 @@
 package pt.ipt.mystreaks.ui.diary
 
+import android.graphics.Typeface
 import android.os.Bundle
+import android.view.Gravity
 import android.view.View
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.activityViewModels
 import androidx.fragment.app.viewModels
@@ -15,10 +20,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import pt.ipt.mystreaks.R
 import pt.ipt.mystreaks.data.AppDatabase
+import pt.ipt.mystreaks.data.model.Streak
 import pt.ipt.mystreaks.data.model.Tag
 import pt.ipt.mystreaks.data.model.Task
 import pt.ipt.mystreaks.data.repository.DiaryRepository
 import pt.ipt.mystreaks.data.repository.LogRepository
+import pt.ipt.mystreaks.data.repository.StreakRepository
 import pt.ipt.mystreaks.data.repository.TaskRepository
 import pt.ipt.mystreaks.databinding.FragmentDiaryBinding
 import pt.ipt.mystreaks.services.DiaryAlarmReceiver
@@ -46,7 +53,10 @@ class DiaryFragment : Fragment(R.layout.fragment_diary) {
     private val database by lazy { AppDatabase.getDatabase(requireContext().applicationContext) }
     private val diaryRepository by lazy { DiaryRepository(database.diaryDao()) }
     private val taskRepository by lazy { TaskRepository(database.taskDao()) }
-    private val viewModel: DiaryViewModel by activityViewModels { DiaryViewModelFactory(diaryRepository, taskRepository) }
+    private val streakRepository by lazy { StreakRepository(database.streakDao()) }
+    private val viewModel: DiaryViewModel by activityViewModels {
+        DiaryViewModelFactory(diaryRepository, taskRepository, streakRepository)
+    }
     private val tagViewModel: TagViewModel by activityViewModels()
     private val logRepository by lazy { LogRepository(database.appLogDao()) }
     private val logViewModel: LogViewModel by activityViewModels { LogViewModelFactory(logRepository) }
@@ -59,6 +69,7 @@ class DiaryFragment : Fragment(R.layout.fragment_diary) {
     private var lastLoadedMood: String? = null
     private var cachedNotesDates: Set<LocalDate> = emptySet()
     private var cachedTasksDates: Set<LocalDate> = emptySet()
+    private var cachedStreakDates: Set<LocalDate> = emptySet()
 
     private val moodOptions = listOf("😄", "🙂", "😐", "😔", "😤", "😴")
     private val moodViews = mutableListOf<android.widget.TextView>()
@@ -128,9 +139,8 @@ class DiaryFragment : Fragment(R.layout.fragment_diary) {
                 viewModel.updateTask(updatedTask)
                 if (updatedTask.isCompleted) {
                     AlarmScheduler.cancelAllTaskAlarms(requireContext(), updatedTask.id, updatedTask.name)
-                } else if (updatedTask.dueDate != null) {
-                    AlarmScheduler.scheduleTaskDueAlarm(requireContext(), updatedTask.id, updatedTask.name, updatedTask.dueDate)
-                    AlarmScheduler.scheduleTaskWeekReminder(requireContext(), updatedTask.id, updatedTask.name, updatedTask.dueDate, updatedTask.reminderMinutesBefore)
+                } else {
+                    AlarmScheduler.scheduleTaskAlarms(requireContext(), updatedTask)
                 }
                 DiaryWidgetProvider.triggerUpdate(requireContext())
             },
@@ -252,16 +262,83 @@ class DiaryFragment : Fragment(R.layout.fragment_diary) {
 
         viewModel.datesWithNotes.observe(viewLifecycleOwner) { dates ->
             cachedNotesDates = dates ?: emptySet()
-            calendarAdapter.setIndicators(cachedNotesDates, cachedTasksDates)
+            calendarAdapter.setIndicators(cachedNotesDates, cachedTasksDates, cachedStreakDates)
         }
 
         viewModel.datesWithTasks.observe(viewLifecycleOwner) { dates ->
             cachedTasksDates = dates ?: emptySet()
-            calendarAdapter.setIndicators(cachedNotesDates, cachedTasksDates)
+            calendarAdapter.setIndicators(cachedNotesDates, cachedTasksDates, cachedStreakDates)
+        }
+
+        viewModel.datesWithCompletedStreaks.observe(viewLifecycleOwner) { dates ->
+            cachedStreakDates = dates ?: emptySet()
+            calendarAdapter.setIndicators(cachedNotesDates, cachedTasksDates, cachedStreakDates)
+        }
+
+        viewModel.currentDayCompletedStreaks.observe(viewLifecycleOwner) { streaks ->
+            renderCompletedStreaks(streaks ?: emptyList())
         }
 
         tagViewModel.allTags.observe(viewLifecycleOwner) { allTags ->
             taskAdapter.setTags(allTags.filter { it.type == "T" })
+        }
+    }
+
+    private fun renderCompletedStreaks(streaks: List<Streak>) {
+        val container = binding.layoutDiaryStreaks
+        container.removeAllViews()
+        if (streaks.isEmpty()) {
+            binding.tvNoDiaryStreaks.visibility = View.VISIBLE
+            container.visibility = View.GONE
+            return
+        }
+        binding.tvNoDiaryStreaks.visibility = View.GONE
+        container.visibility = View.VISIBLE
+
+        val ctx = requireContext()
+        val dp = resources.displayMetrics.density
+        val bgColor = ContextCompat.getColor(ctx, R.color.background)
+        val textPrimary = ContextCompat.getColor(ctx, R.color.text_primary)
+        val textSecondary = ContextCompat.getColor(ctx, R.color.text_secondary)
+
+        for (streak in streaks) {
+            val row = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundColor(bgColor)
+                setPadding((12 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = (6 * dp).toInt() }
+            }
+
+            val icon = TextView(ctx).apply {
+                text = "🔥"
+                textSize = 15f
+                setPadding(0, 0, (8 * dp).toInt(), 0)
+            }
+            val title = TextView(ctx).apply {
+                text = streak.name
+                textSize = 14f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(textPrimary)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val meta = TextView(ctx).apply {
+                val periodLabel = when (streak.type) {
+                    "S" -> "Semanal"
+                    "M" -> "Mensal"
+                    else -> "Diária"
+                }
+                text = "$periodLabel · ${streak.count}🔥"
+                textSize = 12f
+                setTextColor(textSecondary)
+            }
+            row.addView(icon)
+            row.addView(title)
+            row.addView(meta)
+            container.addView(row)
         }
     }
 
@@ -282,7 +359,7 @@ class DiaryFragment : Fragment(R.layout.fragment_diary) {
         }
         calendarAdapter.setMonth(currentMonth)
         calendarAdapter.setSelectedDate(selectedDate)
-        calendarAdapter.setIndicators(cachedNotesDates, cachedTasksDates)
+        calendarAdapter.setIndicators(cachedNotesDates, cachedTasksDates, cachedStreakDates)
     }
 
     private fun updateSelectedDateHeader(date: LocalDate) {
@@ -313,7 +390,7 @@ class DiaryFragment : Fragment(R.layout.fragment_diary) {
     private fun showAddTaskForDayDialog(taskToEdit: Task?) {
         val taskTags = tagViewModel.allTags.value?.filter { it.type == "T" } ?: emptyList()
         val isEditing = taskToEdit != null
-        val defaultDue = selectedDate.atTime(9, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val defaultDue = DateHelper.endOfDayMillis(selectedDate)
         val appContext = requireContext().applicationContext
 
         TaskFormDialog.show(
@@ -336,13 +413,15 @@ class DiaryFragment : Fragment(R.layout.fragment_diary) {
                     tag = result.tag,
                     notes = result.notes,
                     dueDate = result.dueDate,
-                    priority = result.priority
+                    endDate = result.endDate,
+                    isAllDay = result.isAllDay,
+                    priority = result.priority,
+                    reminderMinutesBefore = if (result.isAllDay) null else (taskToEdit.reminderMinutesBefore ?: 15)
                 )
                 viewModel.updateTask(updated)
                 AlarmScheduler.cancelAllTaskAlarms(appContext, taskToEdit.id, taskToEdit.name)
                 if (!updated.isCompleted && !updated.isArchived && result.dueDate != null) {
-                    AlarmScheduler.scheduleTaskDueAlarm(appContext, taskToEdit.id, result.name, result.dueDate)
-                    AlarmScheduler.scheduleTaskWeekReminder(appContext, taskToEdit.id, result.name, result.dueDate, updated.reminderMinutesBefore)
+                    AlarmScheduler.scheduleTaskAlarms(appContext, updated)
                 }
                 DiaryWidgetProvider.triggerUpdate(appContext)
             } else {
@@ -352,7 +431,10 @@ class DiaryFragment : Fragment(R.layout.fragment_diary) {
                     tag = result.tag,
                     notes = result.notes,
                     dueDate = result.dueDate,
-                    priority = result.priority
+                    endDate = result.endDate,
+                    isAllDay = result.isAllDay,
+                    priority = result.priority,
+                    reminderMinutesBefore = if (result.isAllDay) null else 15
                 )
                 val day = selectedDate
                 viewLifecycleOwner.lifecycleScope.launch {

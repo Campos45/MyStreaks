@@ -26,10 +26,18 @@ data class MyList(
 
     var orderIndex: Int = 0,
     var isArchived: Boolean = false,
+    var checklistJson: String = "[]",
 
     var syncId: String = UUID.randomUUID().toString(),
     var updatedAt: Long = System.currentTimeMillis(),
     var deletedAt: Long? = null,
     var baseRevision: Long = 0L,
     var isDirty: Boolean = true
+)
+
+data class ListChecklistItem(
+    val syncId: String = UUID.randomUUID().toString(),
+    var text: String = "",
+    var isChecked: Boolean = false,
+    var orderIndex: Int = 0
 )

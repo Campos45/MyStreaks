@@ -144,8 +144,8 @@
             <EditText
                 android:id="@+id/etListContent"
                 android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:minHeight="240dp"
+                android:layout_height="wrap_content"
+                android:minHeight="160dp"
                 android:gravity="top|start"
                 android:hint="@string/list_content_hint"
                 android:textSize="16sp"
@@ -154,6 +154,84 @@
                 android:inputType="textMultiLine|textCapSentences"
                 android:textColor="?attr/colorOnSurface"
                 android:textColorHint="@color/text_secondary" />
+
+            <!-- Interactive Checklist Section (Notion-style) -->
+            <LinearLayout
+                android:id="@+id/layoutChecklistSection"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone"
+                android:layout_marginTop="16dp"
+                android:paddingTop="12dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical"
+                    android:layout_marginBottom="8dp">
+
+                    <TextView
+                        android:id="@+id/tvChecklistHeader"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="☑ Checklist"
+                        android:textSize="14sp"
+                        android:textStyle="bold"
+                        android:textColor="?attr/colorOnSurface" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnClearCheckedChecklist"
+                        style="@style/Widget.MaterialComponents.Button.TextButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:minHeight="32dp"
+                        android:text="Limpar concluídos"
+                        android:textSize="12sp"
+                        android:textColor="@color/primary" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/layoutChecklistItems"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical"
+                    android:layout_marginTop="6dp">
+
+                    <EditText
+                        android:id="@+id/etNewChecklistItem"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:hint="Adicionar item..."
+                        android:textSize="14sp"
+                        android:imeOptions="actionDone"
+                        android:inputType="textCapSentences"
+                        android:textColor="?attr/colorOnSurface"
+                        android:textColorHint="@color/text_secondary"
+                        android:background="@android:color/transparent"
+                        android:paddingVertical="8dp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnAddChecklistItem"
+                        style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="38dp"
+                        android:minWidth="44dp"
+                        android:text="+"
+                        android:textStyle="bold"
+                        android:textColor="@color/primary"
+                        app:strokeColor="@color/primary" />
+                </LinearLayout>
+            </LinearLayout>
         </LinearLayout>
     </androidx.core.widget.NestedScrollView>
 
@@ -241,6 +319,67 @@
                     android:text="T"
                     android:textSize="14sp"
                     android:textColor="?attr/colorOnSurface"
+                    android:background="?attr/selectableItemBackgroundBorderless" />
+
+                <View android:layout_width="1dp" android:layout_height="24dp" android:background="#40808080" android:layout_marginHorizontal="6dp" />
+
+                <TextView
+                    android:id="@+id/btnBulletList"
+                    android:layout_width="wrap_content"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:paddingHorizontal="9dp"
+                    android:text="• Lista"
+                    android:textStyle="bold"
+                    android:textSize="13sp"
+                    android:textColor="?attr/colorOnSurface"
+                    android:background="?attr/selectableItemBackgroundBorderless" />
+
+                <TextView
+                    android:id="@+id/btnNumberedList"
+                    android:layout_width="wrap_content"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:paddingHorizontal="9dp"
+                    android:text="1. Lista"
+                    android:textStyle="bold"
+                    android:textSize="13sp"
+                    android:textColor="?attr/colorOnSurface"
+                    android:background="?attr/selectableItemBackgroundBorderless" />
+
+                <TextView
+                    android:id="@+id/btnQuote"
+                    android:layout_width="wrap_content"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:paddingHorizontal="9dp"
+                    android:text="❝ Citação"
+                    android:textSize="13sp"
+                    android:textColor="?attr/colorOnSurface"
+                    android:background="?attr/selectableItemBackgroundBorderless" />
+
+                <TextView
+                    android:id="@+id/btnDivider"
+                    android:layout_width="wrap_content"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:paddingHorizontal="9dp"
+                    android:text="—"
+                    android:textStyle="bold"
+                    android:textSize="14sp"
+                    android:textColor="?attr/colorOnSurface"
+                    android:background="?attr/selectableItemBackgroundBorderless" />
+
+                <TextView
+                    android:id="@+id/btnChecklistToggle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:paddingHorizontal="9dp"
+                    android:text="☑ Checklist"
+                    android:textStyle="bold"
+                    android:textSize="13sp"
+                    android:textColor="@color/primary"
                     android:background="?attr/selectableItemBackgroundBorderless" />
 
                 <View android:layout_width="1dp" android:layout_height="24dp" android:background="#40808080" android:layout_marginHorizontal="6dp" />

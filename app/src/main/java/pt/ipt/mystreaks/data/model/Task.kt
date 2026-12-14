@@ -43,6 +43,7 @@ data class Task(
 
     var isArchived: Boolean = false,
     var completionNote: String? = null,
+    var isAllDay: Boolean = false,
 
     var recurrenceId: String? = null,
     var syncId: String = UUID.randomUUID().toString(),

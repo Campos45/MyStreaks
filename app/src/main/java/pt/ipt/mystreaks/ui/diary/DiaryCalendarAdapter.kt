@@ -24,6 +24,7 @@ class DiaryCalendarAdapter(
     private var cachedToday: LocalDate = LocalDate.now()
     private var datesWithNotes: Set<LocalDate> = emptySet()
     private var datesWithTasks: Set<LocalDate> = emptySet()
+    private var datesWithStreaks: Set<LocalDate> = emptySet()
 
     fun setMonth(month: YearMonth) {
         cachedToday = LocalDate.now()
@@ -51,11 +52,12 @@ class DiaryCalendarAdapter(
         if (newIdx >= 0) notifyItemChanged(newIdx)
     }
 
-    fun setIndicators(notesDates: Set<LocalDate>, tasksDates: Set<LocalDate>) {
+    fun setIndicators(notesDates: Set<LocalDate>, tasksDates: Set<LocalDate>, streakDates: Set<LocalDate> = emptySet()) {
         cachedToday = LocalDate.now()
-        if (datesWithNotes == notesDates && datesWithTasks == tasksDates) return
+        if (datesWithNotes == notesDates && datesWithTasks == tasksDates && datesWithStreaks == streakDates) return
         datesWithNotes = notesDates
         datesWithTasks = tasksDates
+        datesWithStreaks = streakDates
         notifyDataSetChanged()
     }
 
@@ -74,6 +76,7 @@ class DiaryCalendarAdapter(
         private val tvDayNumber: TextView = itemView.findViewById(R.id.tvDayNumber)
         private val dotTask: View = itemView.findViewById(R.id.dotTask)
         private val dotNote: View = itemView.findViewById(R.id.dotNote)
+        private val dotStreak: View = itemView.findViewById(R.id.dotStreak)
 
         fun bind(cell: DiaryDayCell) {
             val date = cell.date
@@ -82,6 +85,7 @@ class DiaryCalendarAdapter(
                 tvDayNumber.background = null
                 dotTask.visibility = View.INVISIBLE
                 dotNote.visibility = View.INVISIBLE
+                dotStreak.visibility = View.INVISIBLE
                 itemView.setOnClickListener(null)
                 itemView.isClickable = false
                 return
@@ -110,6 +114,7 @@ class DiaryCalendarAdapter(
 
             dotTask.visibility = if (datesWithTasks.contains(date)) View.VISIBLE else View.GONE
             dotNote.visibility = if (datesWithNotes.contains(date)) View.VISIBLE else View.GONE
+            dotStreak.visibility = if (datesWithStreaks.contains(date)) View.VISIBLE else View.GONE
 
             itemView.setOnClickListener { onDateSelected(date) }
         }

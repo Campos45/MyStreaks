@@ -158,7 +158,7 @@ object AlarmScheduler {
     fun scheduleTaskAlarms(context: Context, task: Task) {
         if (task.id <= 0) return
         cancelAllTaskAlarms(context, task.id, task.name)
-        if (task.isCompleted || task.isArchived || task.deletedAt != null) return
+        if (task.isAllDay || task.isCompleted || task.isArchived || task.deletedAt != null) return
         val due = task.dueDate ?: return
         val now = System.currentTimeMillis()
         if (due > now + ALARM_WINDOW_MS) return

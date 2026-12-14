@@ -526,7 +526,7 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
     private fun openConflictsDialog() {
         viewLifecycleOwner.lifecycleScope.launch {
             val conflicts = withContext(Dispatchers.IO) {
-                database.syncConflictDao().getUnresolvedConflictsSync()
+                syncManager.getUnresolvedConflictsClean()
             }
             if (!isAdded) return@launch
             if (conflicts.isEmpty()) {

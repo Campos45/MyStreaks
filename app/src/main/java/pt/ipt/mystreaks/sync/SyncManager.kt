@@ -1025,6 +1025,7 @@ class SyncManager(private val context: Context) {
             // Notify widgets to refresh after pull/push
             DiaryWidgetProvider.triggerUpdate(appContext)
             StreakWidgetProvider.triggerUpdate(appContext)
+            cleanupSemanticallyEqualConflicts()
 
             return SyncResult(
                 pushed = totalPushed,
@@ -1034,6 +1035,41 @@ class SyncManager(private val context: Context) {
             )
         } finally {
             dek.fill(0)
+        }
+    }
+
+    suspend fun getUnresolvedConflictsClean(): List<SyncConflict> {
+        cleanupSemanticallyEqualConflicts()
+        return db.syncConflictDao().getUnresolvedConflictsSync()
+    }
+
+    private suspend fun cleanupSemanticallyEqualConflicts() {
+        val unresolved = db.syncConflictDao().getUnresolvedConflictsSync()
+        if (unresolved.isEmpty()) return
+        val staleIds = mutableListOf<Int>()
+        for (c in unresolved) {
+            val localStr = c.localValue
+            val remoteWrapperStr = c.remoteValue
+            if (localStr.isNullOrBlank() || remoteWrapperStr.isNullOrBlank()) continue
+            val isEqual = runCatching {
+                val wrapper = JsonParser.parseString(remoteWrapperStr).asJsonObject
+                val remoteEntity = wrapper.get("entity")?.toString() ?: return@runCatching false
+                val remoteDeletedAt = wrapper.get("deleted_at")?.let { if (it.isJsonNull) null else it.asLong }
+                val localDeletedAt = loadLocalEntityState(c.entityType, c.entitySyncId)?.deletedAt
+                SyncPayloadMapper.areEntitiesSemanticallyEqual(
+                    entityType = c.entityType,
+                    localJson = localStr,
+                    localDeletedAt = localDeletedAt,
+                    remoteJson = remoteEntity,
+                    remoteDeletedAt = remoteDeletedAt
+                )
+            }.getOrDefault(false)
+            if (isEqual) staleIds.add(c.id)
+        }
+        if (staleIds.isNotEmpty()) {
+            db.withTransaction {
+                for (cid in staleIds) db.syncConflictDao().markResolved(cid)
+            }
         }
     }
 

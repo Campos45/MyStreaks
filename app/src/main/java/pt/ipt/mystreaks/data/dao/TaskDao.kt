@@ -62,7 +62,7 @@ interface TaskDao {
     @Query("SELECT * FROM tasks_table WHERE isCompleted = 0 AND isArchived = 0 AND deletedAt IS NULL AND dueDate IS NOT NULL")
     suspend fun getPendingDueTasksSync(): List<Task>
 
-    @Query("SELECT * FROM tasks_table WHERE dueDate >= :startOfDay AND dueDate <= :endOfDay AND isArchived = 0 AND deletedAt IS NULL ORDER BY isCompleted ASC, priority DESC, id ASC")
+    @Query("SELECT * FROM tasks_table WHERE dueDate IS NOT NULL AND COALESCE(endDate, dueDate) >= :startOfDay AND COALESCE(endDate, dueDate) <= :endOfDay AND isArchived = 0 AND deletedAt IS NULL ORDER BY isCompleted ASC, isAllDay DESC, dueDate ASC, priority DESC, id ASC")
     fun getTasksByDateRange(startOfDay: Long, endOfDay: Long): Flow<List<Task>>
 
     @Query("SELECT * FROM tasks_table WHERE dueDate >= :startOfDay AND dueDate <= :endOfDay AND isArchived = 0 AND isCompleted = 0 AND deletedAt IS NULL")
@@ -71,7 +71,7 @@ interface TaskDao {
     @Query("SELECT * FROM tasks_table WHERE dueDate IS NOT NULL AND isArchived = 0 AND deletedAt IS NULL")
     fun getAllTasksWithDueDate(): Flow<List<Task>>
 
-    @Query("SELECT dueDate FROM tasks_table WHERE dueDate IS NOT NULL AND isArchived = 0 AND deletedAt IS NULL")
+    @Query("SELECT COALESCE(endDate, dueDate) FROM tasks_table WHERE dueDate IS NOT NULL AND isArchived = 0 AND deletedAt IS NULL")
     fun getTaskDueDatesFlow(): Flow<List<Long>>
 
     @Query("UPDATE tasks_table SET tag = :newName, updatedAt = :now, isDirty = 1 WHERE LOWER(TRIM(tag)) = LOWER(TRIM(:oldName)) AND deletedAt IS NULL")

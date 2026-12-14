@@ -341,12 +341,15 @@ class TasksFragment : Fragment(R.layout.fragment_tasks) {
                     tag = result.tag,
                     notes = result.notes,
                     dueDate = result.dueDate,
+                    endDate = result.endDate,
+                    isAllDay = result.isAllDay,
+                    reminderMinutesBefore = if (result.isAllDay) null else (taskToEdit.reminderMinutesBefore ?: 15),
                     priority = result.priority
                 )
                 viewModel.update(updated)
                 logViewModel.registrarAcao("TAREFA_EDIT", "Editou a tarefa '${result.name}'")
                 AlarmScheduler.cancelAllTaskAlarms(appContext, taskToEdit.id, taskToEdit.name)
-                if (!updated.isCompleted && !updated.isArchived && result.dueDate != null) {
+                if (!updated.isCompleted && !updated.isArchived && !updated.isAllDay && result.dueDate != null) {
                     AlarmScheduler.scheduleTaskDueAlarm(appContext, taskToEdit.id, result.name, result.dueDate)
                     AlarmScheduler.scheduleTaskWeekReminder(appContext, taskToEdit.id, result.name, result.dueDate, updated.reminderMinutesBefore)
                 }
@@ -358,6 +361,9 @@ class TasksFragment : Fragment(R.layout.fragment_tasks) {
                     tag = result.tag,
                     notes = result.notes,
                     dueDate = result.dueDate,
+                    endDate = result.endDate,
+                    isAllDay = result.isAllDay,
+                    reminderMinutesBefore = if (result.isAllDay || result.dueDate == null) null else 15,
                     priority = result.priority
                 )
                 viewLifecycleOwner.lifecycleScope.launch {
@@ -365,7 +371,7 @@ class TasksFragment : Fragment(R.layout.fragment_tasks) {
                         viewModel.insertAndGetId(newTask)
                     }
                     logViewModel.registrarAcao("TAREFA_NOVA", "Criou a tarefa '${result.name}'")
-                    if (result.dueDate != null) {
+                    if (!newTask.isAllDay && result.dueDate != null) {
                         AlarmScheduler.scheduleTaskAlarms(appContext, newTask.copy(id = newId.toInt()))
                     }
                     DiaryWidgetProvider.triggerUpdate(appContext)

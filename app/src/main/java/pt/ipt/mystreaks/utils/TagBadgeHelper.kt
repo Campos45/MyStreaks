@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.view.View
 import android.widget.TextView
+import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import pt.ipt.mystreaks.data.model.Tag
 import java.util.Locale
@@ -45,6 +46,11 @@ object TagBadgeHelper {
             tvTag.background = shape
         }
         ViewCompat.setBackgroundTintList(tvTag, ColorStateList.valueOf(colorInt))
-        tvTag.setTextColor(Color.WHITE)
+        val textColor = if (ColorUtils.calculateLuminance(colorInt) > 0.55) {
+            Color.parseColor("#111827")
+        } else {
+            Color.WHITE
+        }
+        tvTag.setTextColor(textColor)
     }
 }

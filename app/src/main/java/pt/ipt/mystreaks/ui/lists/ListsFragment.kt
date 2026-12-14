@@ -66,7 +66,10 @@ class ListsFragment : Fragment(R.layout.fragment_lists) {
         _binding = FragmentListsBinding.bind(view)
 
         adapter = MyListAdapter(
-            onEditClicked = { openEditList(it) }
+            onEditClicked = { openEditList(it) },
+            onChecklistUpdated = { updatedList ->
+                viewModel.update(updatedList)
+            }
         )
 
         binding.recyclerViewLists.adapter = adapter

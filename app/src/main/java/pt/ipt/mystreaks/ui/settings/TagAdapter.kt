@@ -6,6 +6,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
+import androidx.core.graphics.ColorUtils
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
@@ -35,12 +36,15 @@ class TagAdapter(
         fun bind(tag: Tag) {
             tvTagName.text = tag.name
 
-            // MAGIA: Transforma o texto Hexadecimal da base de dados numa cor real no ecrã!
-            try {
-                cardTag.setCardBackgroundColor(Color.parseColor(tag.color))
-            } catch (e: Exception) {
-                cardTag.setCardBackgroundColor(Color.GRAY) // Cor de segurança caso haja erro na base de dados
+            val bgColor = runCatching { Color.parseColor(tag.color) }.getOrDefault(Color.GRAY)
+            cardTag.setCardBackgroundColor(bgColor)
+            val fgColor = if (ColorUtils.calculateLuminance(bgColor) > 0.55) {
+                Color.parseColor("#111827")
+            } else {
+                Color.WHITE
             }
+            tvTagName.setTextColor(fgColor)
+            ivDeleteTag.setColorFilter(fgColor)
 
             // Ações de clique
             ivDeleteTag.setOnClickListener { onDeleteClick(tag) }

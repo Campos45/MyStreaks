@@ -52,6 +52,7 @@ internal data class ImportedTaskDto(
     val reminderMinutesBefore: Int? = null,
     val isArchived: Boolean? = null,
     val completionNote: String? = null,
+    val isAllDay: Boolean? = null,
     val recurrenceId: String? = null,
     val syncId: String? = null
 )
@@ -92,6 +93,7 @@ internal data class ImportedMyListDto(
     val isPinned: Boolean? = null,
     val orderIndex: Int? = null,
     val isArchived: Boolean? = null,
+    val checklistJson: String? = null,
     val syncId: String? = null
 )
 
@@ -172,6 +174,7 @@ object BackupJsonParser {
                 reminderMinutesBefore = tk?.reminderMinutesBefore,
                 isArchived = tk?.isArchived ?: false,
                 completionNote = tk?.completionNote,
+                isAllDay = tk?.isAllDay ?: false,
                 recurrenceId = tk?.recurrenceId?.trim()?.takeIf { it.isNotEmpty() },
                 syncId = sid,
                 updatedAt = now,
@@ -239,6 +242,7 @@ object BackupJsonParser {
                 isPinned = l.isPinned ?: false,
                 orderIndex = orderIdx,
                 isArchived = l.isArchived ?: false,
+                checklistJson = l.checklistJson?.takeIf { it.isNotBlank() } ?: "[]",
                 syncId = sid,
                 updatedAt = now,
                 deletedAt = null,

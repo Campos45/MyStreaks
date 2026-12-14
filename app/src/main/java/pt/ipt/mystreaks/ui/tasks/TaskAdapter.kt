@@ -35,7 +35,9 @@ class TaskAdapter(
     private var currentlyOpenLayout: SwipeLayout? = null
 
     private var tagColorMap: Map<String, Int> = emptyMap()
-    private val dueDateFormatter = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault())
+    private val dueDateFormatter = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
+    private val dayOnlyFormatter = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault())
+    private val timeOnlyFormatter = SimpleDateFormat("HH:mm", Locale.getDefault())
     private val completedDateFormatter = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
 
     fun setTags(tags: List<Tag>) {
@@ -164,10 +166,19 @@ class TaskAdapter(
             val due = task.dueDate
             if (due != null && !task.isCompleted) {
                 binding.tvDueDate.visibility = View.VISIBLE
-                val formatted = dueDateFormatter.format(Date(due))
+                val formatted = if (task.isAllDay) {
+                    "${dayOnlyFormatter.format(Date(due))} (Dia todo)"
+                } else {
+                    val end = task.endDate
+                    if (end != null) {
+                        "${dueDateFormatter.format(Date(due))} – ${timeOnlyFormatter.format(Date(end))}"
+                    } else {
+                        dueDateFormatter.format(Date(due))
+                    }
+                }
 
                 if (System.currentTimeMillis() > due) {
-                    binding.tvDueDate.setTextColor(Color.RED)
+                    binding.tvDueDate.setTextColor(Color.parseColor("#EF4444"))
                     binding.tvDueDate.text = ctx.getString(R.string.task_overdue, formatted)
                 } else {
                     binding.tvDueDate.setTextColor(DUE_COLOR_ORANGE)

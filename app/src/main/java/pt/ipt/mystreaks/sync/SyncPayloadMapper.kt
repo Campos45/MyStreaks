@@ -7,6 +7,7 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.google.gson.reflect.TypeToken
 import pt.ipt.mystreaks.data.model.DiaryEntry
+import pt.ipt.mystreaks.data.model.ListChecklistItem
 import pt.ipt.mystreaks.data.model.MyList
 import pt.ipt.mystreaks.data.model.Streak
 import pt.ipt.mystreaks.data.model.StreakRecord
@@ -108,6 +109,7 @@ object SyncPayloadMapper {
             if (task.recurrenceId != null) addProperty("recurrence_id", task.recurrenceId) else add("recurrence_id", null)
             addProperty("is_archived", task.isArchived)
             if (task.completionNote != null) addProperty("completion_note", task.completionNote) else add("completion_note", null)
+            addProperty("is_all_day", task.isAllDay)
             val subsArr = JsonArray()
             task.subTasks.forEachIndexed { idx, sub ->
                 val sid = (sub.syncId ?: "").ifBlank {
@@ -165,6 +167,7 @@ object SyncPayloadMapper {
             recurrenceId = obj.getStringOrNull("recurrence_id"),
             isArchived = obj.getBooleanOrFalse("is_archived"),
             completionNote = obj.getStringOrNull("completion_note"),
+            isAllDay = obj.getBooleanOrFalse("is_all_day"),
             syncId = syncId,
             updatedAt = updatedAt,
             deletedAt = deletedAt,
@@ -183,6 +186,7 @@ object SyncPayloadMapper {
             addProperty("is_pinned", list.isPinned)
             addProperty("order_index", list.orderIndex)
             addProperty("is_archived", list.isArchived)
+            addProperty("checklist_json", list.checklistJson.ifBlank { "[]" })
         }
         return nullSerializingGson.toJson(obj)
     }
@@ -205,6 +209,7 @@ object SyncPayloadMapper {
             isPinned = obj.getBooleanOrFalse("is_pinned"),
             orderIndex = obj.getIntOrDefault("order_index", 0),
             isArchived = obj.getBooleanOrFalse("is_archived"),
+            checklistJson = obj.getStringOrNull("checklist_json")?.takeIf { it.isNotBlank() } ?: "[]",
             syncId = syncId,
             updatedAt = updatedAt,
             deletedAt = deletedAt,
@@ -365,7 +370,7 @@ object SyncPayloadMapper {
             val dFmt = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault())
 
             for (key in target.keySet()) {
-                if (key == "sync_id" || key == "order_index" || key == "history_json") continue
+                if (key == "sync_id" || key == "history_json") continue
                 val valA = target.get(key)
                 val valB = other?.get(key)
                 if (other != null && valA == valB) continue
@@ -381,12 +386,16 @@ object SyncPayloadMapper {
                     "notes" -> "Notas"
                     "due_date" -> "Prazo"
                     "end_date" -> "Fim"
+                    "reminder_minutes_before" -> "Aviso (min)"
+                    "is_all_day" -> "Dia inteiro"
+                    "order_index" -> "Ordem"
                     "background_color" -> "Cor"
                     "is_pinned" -> "Afixada"
                     "is_archived" -> "Arquivada"
                     "completed_dates_json" -> "Dias concluídos"
                     "notify_days_json" -> "Dias de lembrete"
                     "subtasks" -> "Subtarefas"
+                    "checklist_json" -> "Checklist"
                     else -> key
                 }
 
@@ -399,13 +408,18 @@ object SyncPayloadMapper {
                         .ifBlank { "(vazio)" }
                     key == "due_date" || key == "end_date" || key == "completion_date" ->
                         dtFmt.format(Date(valA.asLong))
-                    key == "is_completed" || key == "is_pinned" || key == "is_archived" ->
+                    key == "is_completed" || key == "is_pinned" || key == "is_archived" || key == "is_all_day" ->
                         if (valA.asBoolean) "Sim" else "Não"
                     key == "completed_dates_json" -> {
                         val list: List<Long> = runCatching {
                             gson.fromJson<List<Long>>(valA.asString, object : TypeToken<List<Long>>() {}.type)
                         }.getOrNull() ?: emptyList()
                         "${list.size} dia(s): " + list.takeLast(5).joinToString(", ") { dFmt.format(Date(it)) }
+                    }
+                    key == "checklist_json" -> {
+                        val items = parseListChecklist(valA.asString)
+                        if (items.isEmpty()) "(vazia)"
+                        else items.joinToString(", ") { (if (it.isChecked) "☑" else "☐") + " " + it.text }
                     }
                     key == "subtasks" && valA.isJsonArray -> {
                         val arr = valA.asJsonArray
@@ -463,8 +477,10 @@ object SyncPayloadMapper {
                     localObj.getNormalizedStringOrNull("notes") == remoteObj.getNormalizedStringOrNull("notes") &&
                     localObj.getLongOrNull("due_date") == remoteObj.getLongOrNull("due_date") &&
                     localObj.getLongOrNull("end_date") == remoteObj.getLongOrNull("end_date") &&
-                    localObj.getIntOrNull("reminder_minutes_before") ==
-                    remoteObj.getIntOrNull("reminder_minutes_before") &&
+                    localObj.getBooleanOrFalse("is_all_day") == remoteObj.getBooleanOrFalse("is_all_day") &&
+                    (localObj.getBooleanOrFalse("is_all_day") ||
+                        localObj.getIntOrNull("reminder_minutes_before") ==
+                        remoteObj.getIntOrNull("reminder_minutes_before")) &&
                     localObj.getNormalizedStringOrNull("recurrence_id") ==
                     remoteObj.getNormalizedStringOrNull("recurrence_id") &&
                     localObj.getBooleanOrFalse("is_archived") == remoteObj.getBooleanOrFalse("is_archived") &&
@@ -481,7 +497,8 @@ object SyncPayloadMapper {
                     remoteObj.getNormalizedStringOrNull("background_color")?.lowercase(Locale.ROOT) &&
                     localObj.getBooleanOrFalse("is_pinned") == remoteObj.getBooleanOrFalse("is_pinned") &&
                     localObj.getIntOrDefault("order_index", 0) == remoteObj.getIntOrDefault("order_index", 0) &&
-                    localObj.getBooleanOrFalse("is_archived") == remoteObj.getBooleanOrFalse("is_archived")
+                    localObj.getBooleanOrFalse("is_archived") == remoteObj.getBooleanOrFalse("is_archived") &&
+                    normalizedChecklist(localObj) == normalizedChecklist(remoteObj)
             }
             "tag" -> {
                 (localObj.getStringOrNull("name") ?: "") == (remoteObj.getStringOrNull("name") ?: "") &&
@@ -528,6 +545,44 @@ object SyncPayloadMapper {
             val order = sObj.getIntOrDefault("order_index", idx)
             Triple(order, sName, done)
         }.sortedWith(compareBy<Triple<Int, String, Boolean>>({ it.first }, { it.second }, { it.third }))
+    }
+
+    fun parseListChecklist(json: String?): List<ListChecklistItem> {
+        if (json.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JsonParser.parseString(json).asJsonArray
+            arr.mapIndexedNotNull { idx, el ->
+                if (!el.isJsonObject) return@mapIndexedNotNull null
+                val obj = el.asJsonObject
+                val text = obj.getStringOrNull("text")?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapIndexedNotNull null
+                ListChecklistItem(
+                    syncId = obj.getStringOrNull("sync_id")?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString(),
+                    text = text,
+                    isChecked = obj.getBooleanOrFalse("is_checked"),
+                    orderIndex = obj.getIntOrDefault("order_index", idx)
+                )
+            }.sortedBy { it.orderIndex }
+        }.getOrDefault(emptyList())
+    }
+
+    fun serializeListChecklist(items: List<ListChecklistItem>): String {
+        val arr = JsonArray()
+        items.filter { it.text.isNotBlank() }.forEachIndexed { idx, item ->
+            arr.add(JsonObject().apply {
+                addProperty("sync_id", item.syncId.ifBlank { UUID.randomUUID().toString() })
+                addProperty("text", item.text.trim())
+                addProperty("is_checked", item.isChecked)
+                addProperty("order_index", idx)
+            })
+        }
+        return nullSerializingGson.toJson(arr)
+    }
+
+    private fun normalizedChecklist(obj: JsonObject): List<Triple<Int, String, Boolean>> {
+        val raw = obj.getStringOrNull("checklist_json") ?: return emptyList()
+        return parseListChecklist(raw)
+            .mapIndexed { idx, item -> Triple(idx, item.text, item.isChecked) }
+            .sortedWith(compareBy<Triple<Int, String, Boolean>>({ it.first }, { it.second }, { it.third }))
     }
 
     private fun JsonObject.getStringOrNull(key: String): String? {

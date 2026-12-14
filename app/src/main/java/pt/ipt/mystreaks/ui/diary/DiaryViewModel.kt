@@ -12,15 +12,19 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import pt.ipt.mystreaks.data.model.DiaryEntry
+import pt.ipt.mystreaks.data.model.Streak
 import pt.ipt.mystreaks.data.model.Task
 import pt.ipt.mystreaks.data.repository.DiaryRepository
+import pt.ipt.mystreaks.data.repository.StreakRepository
 import pt.ipt.mystreaks.data.repository.TaskRepository
 import pt.ipt.mystreaks.utils.DateHelper
+import pt.ipt.mystreaks.utils.StreakScheduleHelper
 import java.time.LocalDate
 
 class DiaryViewModel(
     private val diaryRepository: DiaryRepository,
-    private val taskRepository: TaskRepository
+    private val taskRepository: TaskRepository,
+    private val streakRepository: StreakRepository
 ) : ViewModel() {
 
     private val _selectedDate = MutableLiveData<LocalDate>(LocalDate.now())
@@ -49,6 +53,24 @@ class DiaryViewModel(
         }
         .flowOn(Dispatchers.Default)
         .asLiveData()
+
+    val datesWithCompletedStreaks: LiveData<Set<LocalDate>> = streakRepository.activeStreaks
+        .map { streaks ->
+            streaks.flatMap { streak ->
+                streak.completedDates.map { DateHelper.toLocalDate(it) }
+            }.toSet()
+        }
+        .flowOn(Dispatchers.Default)
+        .asLiveData()
+
+    val currentDayCompletedStreaks: LiveData<List<Streak>> = _selectedDate.switchMap { date ->
+        streakRepository.activeStreaks
+            .map { streaks ->
+                streaks.filter { StreakScheduleHelper.isStreakCompletedOnDate(it, date) }
+            }
+            .flowOn(Dispatchers.Default)
+            .asLiveData()
+    }
 
     fun selectDate(date: LocalDate) {
         if (_selectedDate.value != date) {
@@ -86,12 +108,13 @@ class DiaryViewModel(
 
 class DiaryViewModelFactory(
     private val diaryRepository: DiaryRepository,
-    private val taskRepository: TaskRepository
+    private val taskRepository: TaskRepository,
+    private val streakRepository: StreakRepository
 ) : ViewModelProvider.Factory {
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         if (modelClass.isAssignableFrom(DiaryViewModel::class.java)) {
             @Suppress("UNCHECKED_CAST")
-            return DiaryViewModel(diaryRepository, taskRepository) as T
+            return DiaryViewModel(diaryRepository, taskRepository, streakRepository) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class")
     }
